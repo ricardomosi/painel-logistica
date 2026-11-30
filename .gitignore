@@ -33,3 +33,4 @@ dist-ssr
 
 # Local database backups
 backup_supabase_live/
+backups/

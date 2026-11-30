@@ -93,7 +93,7 @@ export function LogisticsProvider({ children }) {
   const [selectedCollection, setSelectedCollection] = useState(null);
   const [romaneioModalOpen, setRomaneioModalOpen] = useState(false);
   const [selectedRomaneioDelivery, setSelectedRomaneioDelivery] = useState(null);
-  
+
   // In-App Push Banner & Toasts
   const [pushNotification, setPushNotification] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -104,6 +104,10 @@ export function LogisticsProvider({ children }) {
   const previousDeliveriesMapRef = useRef(new Map());
   const previousCollectionsMapRef = useRef(new Map());
   const isInitialLoadDoneRef = useRef(false);
+  const syncInFlightRef = useRef(null);
+  const syncPendingRef = useRef(false);
+  const lastSyncAtRef = useRef(0);
+  const trailingSyncTimerRef = useRef(null);
 
   const clearPushNotification = useCallback(() => {
     setPushNotification(null);
@@ -179,22 +183,34 @@ export function LogisticsProvider({ children }) {
   // Request browser notification permission automatically
   useEffect(() => {
     if (notificationService.isSupported() && notificationService.getPermission() === 'default') {
-      notificationService.requestPermission().catch(() => {});
+      notificationService.requestPermission().catch(() => { });
     }
   }, []);
 
-  // Real-time Delta Synchronizer (Compares new vs old to trigger notifications)
-  const performRealtimeSync = useCallback(async () => {
-    try {
-      const [freshDeliveries, freshCollections] = await Promise.all([
-        deliveriesService.getAll().catch(() => []),
-        collectionsService.getAll().catch(() => []),
-      ]);
+  // Real-time Delta Synchronizer (Coalesces burst events & compares new vs old for notifications)
+  const performRealtimeSync = useCallback(async ({ minCooldownMs = 1500, force = false } = {}) => {
+    if (syncInFlightRef.current) {
+      syncPendingRef.current = true;
+      return syncInFlightRef.current;
+    }
+
+    const elapsed = Date.now() - lastSyncAtRef.current;
+    if (!force && elapsed < minCooldownMs) {
+      return undefined;
+    }
+
+    const runSync = (async () => {
+      try {
+        lastSyncAtRef.current = Date.now();
+        const [freshDeliveries, freshCollections] = await Promise.all([
+          deliveriesService.getAll().catch(() => []),
+          collectionsService.getAll().catch(() => []),
+        ]);
 
       if (Array.isArray(freshDeliveries)) {
         if (isInitialLoadDoneRef.current) {
           const prevMap = previousDeliveriesMapRef.current;
-          
+
           for (const item of freshDeliveries) {
             if (!prevMap.has(item.id)) {
               // Brand new delivery created!
@@ -203,7 +219,7 @@ export function LogisticsProvider({ children }) {
               if (isForCurrentDriver) {
                 if (playDriverAlert) playDriverAlert();
                 addToast(`🚨 NOVA ENTREGA ATRIBUÍDA: ${item.cliente || 'Cliente'}!`, 'success', 10000);
-                
+
                 notificationService.triggerNotification({
                   title: '🚚 Nova Entrega Atribuída a Você!',
                   body: `Destino: ${item.cliente}\nEndereço: ${item.endereco || 'A definir'}`,
@@ -221,7 +237,7 @@ export function LogisticsProvider({ children }) {
               } else if (!isMotorista) {
                 if (playAlert) playAlert();
                 addToast(`📦 Nova entrega: ${item.cliente || ''}`);
-                
+
                 setPushNotification({
                   title: `Nova entrega: ${item.cliente || 'Sem cliente'}`,
                   message: item.endereco || 'Adicionada ao painel',
@@ -266,7 +282,7 @@ export function LogisticsProvider({ children }) {
       if (Array.isArray(freshCollections)) {
         if (isInitialLoadDoneRef.current) {
           const prevColMap = previousCollectionsMapRef.current;
-          
+
           for (const item of freshCollections) {
             if (!prevColMap.has(item.id)) {
               const isForCurrentDriver = isMotorista && isItemForMotorista(item, profile);
@@ -274,7 +290,7 @@ export function LogisticsProvider({ children }) {
               if (isForCurrentDriver) {
                 if (playDriverAlert) playDriverAlert();
                 addToast(`🚨 NOVA COLETA ATRIBUÍDA: ${item.fornecedor || 'Fornecedor'}!`, 'success', 10000);
-                
+
                 notificationService.triggerNotification({
                   title: '📦 Nova Coleta Atribuída a Você!',
                   body: `Fornecedor: ${item.fornecedor}\nEndereço: ${item.endereco || 'A definir'}`,
@@ -317,9 +333,27 @@ export function LogisticsProvider({ children }) {
         setCollections(freshCollections);
       }
 
-      isInitialLoadDoneRef.current = true;
-    } catch (err) {
-      console.debug('Realtime delta sync notice:', err);
+        isInitialLoadDoneRef.current = true;
+      } catch (err) {
+        console.debug('Realtime delta sync notice:', err);
+      }
+    })();
+
+    syncInFlightRef.current = runSync;
+    try {
+      return await runSync;
+    } finally {
+      syncInFlightRef.current = null;
+      lastSyncAtRef.current = Date.now();
+      if (syncPendingRef.current) {
+        syncPendingRef.current = false;
+        clearTimeout(trailingSyncTimerRef.current);
+        trailingSyncTimerRef.current = setTimeout(() => {
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+            performRealtimeSync({ force: true });
+          }
+        }, 500);
+      }
     }
   }, [isMotorista, profile, playDriverAlert, playAlert, playSuccess, addToast]);
 
@@ -346,6 +380,7 @@ export function LogisticsProvider({ children }) {
       previousCollectionsMapRef.current = colMap;
 
       isInitialLoadDoneRef.current = true;
+      lastSyncAtRef.current = Date.now();
 
       setDeliveries(dels);
       setCollections(cols);
@@ -366,32 +401,37 @@ export function LogisticsProvider({ children }) {
     loadData();
   }, [loadData]);
 
-  // Real-time Background Polling (Every 3.5 seconds) + Focus/Visibility Handler
+  // Visibility-aware fallback sync (60s only when active) + Focus/Visibility Handler
   useEffect(() => {
     const pollInterval = setInterval(() => {
-      performRealtimeSync();
-    }, 3500);
+      if (document.visibilityState === 'visible') {
+        performRealtimeSync({ minCooldownMs: 30000 });
+      }
+    }, 60000);
 
-    const handleFocusSync = () => {
-      performRealtimeSync();
+    const handleVisibleSync = () => {
+      if (document.visibilityState === 'visible') {
+        performRealtimeSync({ minCooldownMs: 5000 });
+      }
     };
 
-    window.addEventListener('focus', handleFocusSync);
-    window.addEventListener('online', handleFocusSync);
-    document.addEventListener('visibilitychange', handleFocusSync);
+    window.addEventListener('focus', handleVisibleSync);
+    window.addEventListener('online', handleVisibleSync);
+    document.addEventListener('visibilitychange', handleVisibleSync);
 
     return () => {
       clearInterval(pollInterval);
-      window.removeEventListener('focus', handleFocusSync);
-      window.removeEventListener('online', handleFocusSync);
-      document.removeEventListener('visibilitychange', handleFocusSync);
+      clearTimeout(trailingSyncTimerRef.current);
+      window.removeEventListener('focus', handleVisibleSync);
+      window.removeEventListener('online', handleVisibleSync);
+      document.removeEventListener('visibilitychange', handleVisibleSync);
     };
   }, [performRealtimeSync]);
 
   // Hook for Supabase WebSocket & Instant Broadcast Channels
   useSupabaseRealtime({
-    onDeliveriesChange: () => performRealtimeSync(),
-    onCollectionsChange: () => performRealtimeSync(),
+    onDeliveriesChange: () => performRealtimeSync({ minCooldownMs: 800 }),
+    onCollectionsChange: () => performRealtimeSync({ minCooldownMs: 800 }),
     onGeneralChange: async (table) => {
       if (table === 'motoristas') {
         const d = await adminService.getDrivers().catch(() => []);
@@ -409,7 +449,7 @@ export function LogisticsProvider({ children }) {
         const p = await adminService.getProfiles().catch(() => []);
         setProfiles(p);
       } else {
-        performRealtimeSync();
+        performRealtimeSync({ minCooldownMs: 1000 });
       }
     },
   });
@@ -658,7 +698,7 @@ export function LogisticsProvider({ children }) {
   // ---------------- FILTERED DATA WITH RBAC ----------------
   const filteredDeliveries = (Array.isArray(deliveries) ? deliveries : []).filter(item => {
     if (!item) return false;
-    
+
     // Se logado como motorista, exibe somente as entregas atribuídas a ele
     if (isMotorista) {
       if (!isItemForMotorista(item, profile)) {
@@ -740,7 +780,7 @@ export function LogisticsProvider({ children }) {
         setSelectedStatusFilter,
         selectedDockFilter,
         setSelectedDockFilter,
-        
+
         // Modal states
         deliveryModalOpen,
         setDeliveryModalOpen,

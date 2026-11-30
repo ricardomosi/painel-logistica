@@ -60,16 +60,22 @@ export function useSupabaseRealtime({
         'postgres_changes',
         { event: '*', schema: 'public', table: 'entregas' },
         (payload) => {
-          if (deliveriesCbRef.current) deliveriesCbRef.current(payload);
-          if (generalCbRef.current) generalCbRef.current('entregas', payload);
+          if (deliveriesCbRef.current) {
+            deliveriesCbRef.current(payload);
+          } else if (generalCbRef.current) {
+            generalCbRef.current('entregas', payload);
+          }
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'coletas' },
         (payload) => {
-          if (collectionsCbRef.current) collectionsCbRef.current(payload);
-          if (generalCbRef.current) generalCbRef.current('coletas', payload);
+          if (collectionsCbRef.current) {
+            collectionsCbRef.current(payload);
+          } else if (generalCbRef.current) {
+            generalCbRef.current('coletas', payload);
+          }
         }
       )
       .on(

@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://uslfcoqbagllhuxvteql.supabase.co';
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVzbGZjb3FiYWdsbGh1eHZ0ZXFsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ1MzM3MzcsImV4cCI6MjExMDEwOTczN30.inXTK2k6yqVMOuR_hx87ffgjkT_oV12ekLRK3vRclps';
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://yqdiffvvnsizbgxtiyko.supabase.co';
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_gZz3gnfthJvgYpH11QfuOA_8rmSpF8u';
 
 if (!supabaseUrl || !supabaseAnonKey) {
   console.warn('⚠️ Supabase credentials missing. Check your .env file.');
