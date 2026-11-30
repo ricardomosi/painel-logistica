@@ -361,15 +361,22 @@ export function LogisticsProvider({ children }) {
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
+      const loadErrors = [];
       const [dels, cols, drvs, vehs, mats, sels, profs] = await Promise.all([
-        deliveriesService.getAll().catch(() => []),
-        collectionsService.getAll().catch(() => []),
+        deliveriesService.getAll().catch((err) => { loadErrors.push(err); return []; }),
+        collectionsService.getAll().catch((err) => { loadErrors.push(err); return []; }),
         adminService.getDrivers().catch(() => []),
         adminService.getVehicles().catch(() => []),
         adminService.getMaterials().catch(() => []),
         adminService.getSellers().catch(() => []),
         adminService.getProfiles().catch(() => []),
       ]);
+
+      if (loadErrors.length > 0) {
+        console.error('Error loading core logistics tables:', loadErrors[0]);
+        const errMsg = loadErrors[0]?.message || 'Falha ao consultar Supabase';
+        addToast(`Erro ao carregar dados do servidor: ${errMsg}`, 'error', 10000);
+      }
 
       const delMap = new Map();
       dels.forEach(d => delMap.set(d.id, d));

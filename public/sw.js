@@ -1,5 +1,5 @@
 // Service Worker para Notificações e PWA - Logística JPatrício
-const CACHE_NAME = 'logistica-pwa-v2';
+const CACHE_NAME = 'logistica-pwa-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
