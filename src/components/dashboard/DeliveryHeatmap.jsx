@@ -242,7 +242,7 @@ export default function DeliveryHeatmap({
     }
 
     if (!googleMapRef.current) {
-      googleMapRef.current = new window.google.maps.Map(mapContainerRef.current, {
+      const map = new window.google.maps.Map(mapContainerRef.current, {
         center: MOSSORO_CENTER,
         zoom: 11,
         styles: DARK_BLUEPRINT_MAP_STYLE,
@@ -251,10 +251,277 @@ export default function DeliveryHeatmap({
         streetViewControl: false,
         fullscreenControl: true,
         zoomControl: true,
-        gestureHandling: 'cooperative',
+        gestureHandling: 'greedy',
+        clickableIcons: false,
         backgroundColor: '#020D1A',
       });
-      infoWindowRef.current = new window.google.maps.InfoWindow();
+      googleMapRef.current = map;
+
+      const infoWin = new window.google.maps.InfoWindow({ disableAutoPan: true });
+      infoWindowRef.current = infoWin;
+
+      const spriteCache =
+        typeof window !== 'undefined'
+          ? (window.__jpMapSpriteCache = window.__jpMapSpriteCache || new Map())
+          : new Map();
+
+      const getMarkerSprite = (count, isHotspot, isSelected, baseScale) => {
+        const radius = Math.round(isSelected ? 15 : baseScale);
+        const fill = isSelected ? '#00D4FF' : isHotspot ? '#F07127' : '#0081A7';
+        const strokeWidth = isSelected ? 2.5 : 1.5;
+        const cacheKey = `${count}|${fill}|${radius}|${strokeWidth}`;
+        const pad = isSelected ? 5 : 3;
+        const diameter = (radius + pad) * 2;
+
+        let url = spriteCache.get(cacheKey);
+        if (!url) {
+          if (spriteCache.size > 600) spriteCache.clear();
+          const dpr = 2;
+          const offscreen =
+            window.__jpSpriteCanvas || (window.__jpSpriteCanvas = document.createElement('canvas'));
+          offscreen.width = diameter * dpr;
+          offscreen.height = diameter * dpr;
+          const ctx = offscreen.getContext('2d');
+          if (ctx) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, diameter, diameter);
+            const cx = diameter / 2;
+            const cy = diameter / 2;
+
+            if (isSelected) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, radius + 3.5, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(0, 212, 255, 0.28)';
+              ctx.fill();
+            }
+
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.fillStyle = fill;
+            ctx.globalAlpha = 0.96;
+            ctx.fill();
+
+            ctx.globalAlpha = 1;
+            ctx.lineWidth = strokeWidth;
+            ctx.strokeStyle = '#ffffff';
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `700 ${isSelected ? 11 : 10.5}px "IBM Plex Sans", system-ui, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(count), cx, cy + 0.5);
+
+            url = offscreen.toDataURL('image/png');
+            spriteCache.set(cacheKey, url);
+          }
+        }
+
+        if (!url) return undefined;
+        return {
+          url,
+          scaledSize: new window.google.maps.Size(diameter, diameter),
+          anchor: new window.google.maps.Point(diameter / 2, diameter / 2),
+        };
+      };
+
+      const createHeatOverlay = () => {
+        if (typeof window.google?.maps?.OverlayView !== 'function') return null;
+
+        class CanvasHeatOverlay extends window.google.maps.OverlayView {
+          constructor() {
+            super();
+            this.points = [];
+            this.maxEntregas = 1;
+            this.selectedKey = null;
+            this.canvas = null;
+            this.ctx = null;
+            this.rafId = null;
+            this.lastCenterPx = null;
+            this.lastZoom = null;
+            this.listeners = [];
+            this.latLngByKey = new Map();
+          }
+
+          onAdd() {
+            const canvas = document.createElement('canvas');
+            canvas.style.position = 'absolute';
+            canvas.style.pointerEvents = 'none';
+            this.canvas = canvas;
+            this.ctx = canvas.getContext('2d');
+            this.getPanes()?.overlayLayer?.appendChild(canvas);
+
+            this.listeners = [
+              map.addListener('center_changed', () => {
+                const proj = this.getProjection();
+                const c = map.getCenter();
+                if (!proj || !c || !this.lastCenterPx) return;
+                const px = proj.fromLatLngToDivPixel(c);
+                if (!px) return;
+                if (
+                  Math.abs(px.x - this.lastCenterPx.x) > 140 ||
+                  Math.abs(px.y - this.lastCenterPx.y) > 140 ||
+                  map.getZoom() !== this.lastZoom
+                ) {
+                  this.scheduleDraw();
+                }
+              }),
+              map.addListener('zoom_changed', () => this.scheduleDraw()),
+              map.addListener('idle', () => this.scheduleDraw()),
+            ];
+          }
+
+          onRemove() {
+            if (this.rafId) {
+              cancelAnimationFrame(this.rafId);
+              this.rafId = null;
+            }
+            this.listeners.forEach((l) => window.google?.maps?.event?.removeListener(l));
+            this.listeners = [];
+            if (this.canvas?.parentNode) {
+              this.canvas.parentNode.removeChild(this.canvas);
+            }
+            this.canvas = null;
+            this.ctx = null;
+          }
+
+          setData(nextPoints, maxEntregas, selectedKey) {
+            this.points = Array.isArray(nextPoints) ? nextPoints : [];
+            this.maxEntregas = Math.max(maxEntregas || 1, 1);
+            this.selectedKey = selectedKey || null;
+            this.scheduleDraw();
+          }
+
+          setSelectedKey(selectedKey) {
+            const normalized = selectedKey || null;
+            if (this.selectedKey === normalized) return;
+            this.selectedKey = normalized;
+            this.scheduleDraw();
+          }
+
+          scheduleDraw() {
+            if (this.rafId || !this.canvas) return;
+            this.rafId = requestAnimationFrame(() => {
+              this.rafId = null;
+              this.draw();
+            });
+          }
+
+          draw() {
+            const canvas = this.canvas;
+            const ctx = this.ctx;
+            const proj = this.getProjection();
+            const mapDiv = map.getDiv();
+            const center = map.getCenter();
+            const zoom = map.getZoom();
+            if (!canvas || !ctx || !proj || !mapDiv || !center || typeof zoom !== 'number') return;
+
+            const w = mapDiv.offsetWidth;
+            const h = mapDiv.offsetHeight;
+            if (w <= 0 || h <= 0) return;
+
+            const centerPx = proj.fromLatLngToDivPixel(center);
+            if (!centerPx) return;
+            this.lastCenterPx = centerPx;
+            this.lastZoom = zoom;
+
+            const pad = 220;
+            const cssW = w + pad * 2;
+            const cssH = h + pad * 2;
+            const left = centerPx.x - w / 2 - pad;
+            const top = centerPx.y - h / 2 - pad;
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+            canvas.style.left = `${Math.round(left)}px`;
+            canvas.style.top = `${Math.round(top)}px`;
+
+            const targetW = Math.round(cssW * dpr);
+            const targetH = Math.round(cssH * dpr);
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+              canvas.width = targetW;
+              canvas.height = targetH;
+              canvas.style.width = `${cssW}px`;
+              canvas.style.height = `${cssH}px`;
+            }
+
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, cssW, cssH);
+            if (!this.points.length) return;
+
+            const pow2Zoom = Math.pow(2, zoom);
+            for (let idx = 0; idx < this.points.length; idx += 1) {
+              const loc = this.points[idx];
+              let ll = this.latLngByKey.get(loc.key);
+              if (
+                !ll ||
+                Math.abs(ll.lat() - loc.coords.lat) > 1e-6 ||
+                Math.abs(ll.lng() - loc.coords.lng) > 1e-6
+              ) {
+                ll = new window.google.maps.LatLng(loc.coords.lat, loc.coords.lng);
+                if (this.latLngByKey.size > 1000) this.latLngByKey.clear();
+                this.latLngByKey.set(loc.key, ll);
+              }
+
+              const ptPx = proj.fromLatLngToDivPixel(ll);
+              if (!ptPx) continue;
+
+              const x = ptPx.x - left;
+              const y = ptPx.y - top;
+              const ratio = loc.entregas / this.maxEntregas;
+              const meters = 520 + Math.sqrt(loc.entregas) * 650;
+              const metersPerPx =
+                (156543.03392 * Math.cos((loc.coords.lat * Math.PI) / 180)) / pow2Zoom;
+              const minGlowR = 26 + ratio * 22;
+              const r = Math.min(Math.max(meters / Math.max(metersPerPx, 0.01), minGlowR), 210);
+
+              if (x + r < 0 || x - r > cssW || y + r < 0 || y - r > cssH) continue;
+
+              const isSelected = Boolean(this.selectedKey && this.selectedKey === loc.key);
+              const isHotspot = idx < 3;
+              const alpha = isSelected ? 0.36 : 0.2 + ratio * 0.24;
+              const rgb = isSelected ? '0, 212, 255' : isHotspot ? '240, 113, 39' : '0, 129, 167';
+
+              const grad = ctx.createRadialGradient(x, y, Math.min(r * 0.14, 10), x, y, r);
+              grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+              grad.addColorStop(0.66, `rgba(${rgb}, ${(alpha * 0.5).toFixed(3)})`);
+              grad.addColorStop(1, `rgba(${rgb}, 0)`);
+
+              ctx.fillStyle = grad;
+              ctx.beginPath();
+              ctx.arc(x, y, r, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.strokeStyle = isSelected
+                ? 'rgba(255, 255, 255, 0.85)'
+                : isHotspot
+                  ? 'rgba(253, 186, 116, 0.55)'
+                  : 'rgba(56, 189, 248, 0.45)';
+              ctx.lineWidth = isSelected ? 2 : 1.1;
+              ctx.beginPath();
+              ctx.arc(x, y, r * 0.96, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+        }
+
+        const layer = new CanvasHeatOverlay();
+        layer.setMap(map);
+        return layer;
+      };
+
+      const jpState = {
+        heatLayer: createHeatOverlay(),
+        overlayByKey: new Map(),
+        markerPool: new Map(),
+        getMarkerSprite,
+        noopCircle: { setMap() {}, setOptions() {} },
+        setSelectedLocKeyRef: { current: setSelectedLocKey },
+      };
+      map.__jpState = jpState;
+
+      infoWin.addListener('closeclick', () => {
+        jpState.setSelectedLocKeyRef.current?.(null);
+      });
     }
 
     const map = googleMapRef.current;
@@ -285,7 +552,18 @@ export default function DeliveryHeatmap({
       return undefined;
     }
 
+    const jp = map.__jpState;
+    if (jp) {
+      jp.setSelectedLocKeyRef.current = setSelectedLocKey;
+    }
+
+    const NOOP_CIRCLE = jp?.noopCircle || { setMap() {}, setOptions() {} };
     const maxEntregas = Math.max(...points.map((p) => p.entregas), 1);
+
+    jp?.overlayByKey?.clear();
+    jp?.heatLayer?.setData(points, maxEntregas, lockedKey || null);
+
+    const seenKeys = new Set();
 
     points.forEach((loc, idx) => {
       const position = { lat: loc.coords.lat, lng: loc.coords.lng };
@@ -297,60 +575,88 @@ export default function DeliveryHeatmap({
       const baseStroke = isHotspot ? '#fdba74' : '#38bdf8';
       const baseScale = 10 + ratio * 7;
       const baseFillOpacity = 0.16 + ratio * 0.24;
+      const baseZIndex = Math.max(1, 500 - idx);
+      const zIndex = isSelected ? 999 : baseZIndex;
+      const roundedScale = Math.round(baseScale);
+      const iconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|${isSelected ? 1 : 0}|${roundedScale}`;
+      const normalIconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|0|${roundedScale}`;
+      const selectedIconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|1|${roundedScale}`;
+      const desiredTitle = `${loc.label} (${loc.entregas} entregas)`;
 
-      const circle = new window.google.maps.Circle({
-        map,
-        center: position,
-        radius: 520 + Math.sqrt(loc.entregas) * 650,
-        strokeColor: isSelected ? '#ffffff' : baseStroke,
-        strokeOpacity: 0.78,
-        strokeWeight: isSelected ? 2.5 : 1.5,
-        fillColor: isSelected ? '#00D4FF' : baseFill,
-        fillOpacity: isSelected ? 0.34 : baseFillOpacity,
-        clickable: true,
-      });
+      seenKeys.add(loc.key);
+      let marker = jp?.markerPool?.get(loc.key);
 
-      const marker = new window.google.maps.Marker({
-        map,
-        position,
-        title: `${loc.label} (${loc.entregas} entregas)`,
-        label: {
-          text: String(loc.entregas),
-          color: '#ffffff',
-          fontSize: '11px',
-          fontWeight: '700',
-        },
-        icon: {
-          path: window.google.maps.SymbolPath.CIRCLE,
-          scale: isSelected ? 15 : baseScale,
-          fillColor: isSelected ? '#00D4FF' : baseFill,
-          fillOpacity: 0.94,
-          strokeColor: '#ffffff',
-          strokeWeight: isSelected ? 2.5 : 1.5,
-        },
-        zIndex: isSelected ? 999 : 100 - idx,
-      });
+      if (!marker) {
+        marker = new window.google.maps.Marker({
+          map,
+          position,
+          title: desiredTitle,
+          icon: jp
+            ? jp.getMarkerSprite(loc.entregas, isHotspot, isSelected, baseScale)
+            : undefined,
+          zIndex,
+          optimized: true,
+        });
+        marker.__locKey = loc.key;
+        marker.__lat = position.lat;
+        marker.__lng = position.lng;
+        marker.__iconSig = iconSig;
+        marker.__zIndex = zIndex;
+        marker.addListener('click', () => {
+          const clickedKey = marker.__locKey;
+          selectedLocKeyRef.current = clickedKey;
+          jp?.setSelectedLocKeyRef.current?.(clickedKey);
+        });
+        jp?.markerPool?.set(loc.key, marker);
+      } else {
+        marker.__locKey = loc.key;
+        if (marker.__lat !== position.lat || marker.__lng !== position.lng) {
+          marker.setPosition(position);
+          marker.__lat = position.lat;
+          marker.__lng = position.lng;
+        }
+        if (marker.__iconSig !== iconSig) {
+          marker.setIcon(jp.getMarkerSprite(loc.entregas, isHotspot, isSelected, baseScale));
+          marker.__iconSig = iconSig;
+        }
+        if (marker.__zIndex !== zIndex) {
+          marker.setZIndex(zIndex);
+          marker.__zIndex = zIndex;
+        }
+        if (marker.getTitle() !== desiredTitle) {
+          marker.setTitle(desiredTitle);
+        }
+        if (marker.getMap() !== map) {
+          marker.setMap(map);
+        }
+      }
 
-      const selectOverlay = () => {
-        selectedLocKeyRef.current = loc.key;
-        setSelectedLocKey(loc.key);
-      };
-
-      circle.addListener('click', selectOverlay);
-      marker.addListener('click', selectOverlay);
-
-      overlaysRef.current.push({
+      const ovItem = {
         key: loc.key,
         loc,
         idx,
-        circle,
+        circle: NOOP_CIRCLE,
         marker,
         baseFill,
         baseStroke,
         baseScale,
         baseFillOpacity,
-      });
+        isHotspot,
+        baseZIndex,
+        normalIconSig,
+        selectedIconSig,
+      };
+      overlaysRef.current.push(ovItem);
+      jp?.overlayByKey?.set(loc.key, ovItem);
     });
+
+    if (jp?.markerPool) {
+      jp.markerPool.forEach((pooledMarker, key) => {
+        if (!seenKeys.has(key) && pooledMarker.getMap()) {
+          pooledMarker.setMap(null);
+        }
+      });
+    }
 
     // Only auto-fit bounds on the very first load while no location is locked
     if (!lockedKey && !hasInitialFitRef.current) {
@@ -363,42 +669,61 @@ export default function DeliveryHeatmap({
 
   // 2. Camera lock & highlight update when clicking a location — stays locked until another click or leaving the map block
   useEffect(() => {
-    const wasLocked = Boolean(prevSelectedLocKeyRef.current);
+    const prevKey = prevSelectedLocKeyRef.current;
+    const wasLocked = Boolean(prevKey);
     prevSelectedLocKeyRef.current = selectedLocKey;
     selectedLocKeyRef.current = selectedLocKey;
 
     if (!googleMapsReady || !googleMapRef.current) return;
 
     const map = googleMapRef.current;
-    let activeItem = null;
+    const jp = map.__jpState;
+    if (jp) {
+      jp.setSelectedLocKeyRef.current = setSelectedLocKey;
+      jp.heatLayer?.setSelectedKey(selectedLocKey || null);
+    }
 
-    overlaysRef.current.forEach((ov) => {
-      const isSelected = Boolean(selectedLocKey && ov.key === selectedLocKey);
-      if (isSelected) activeItem = ov;
+    if (prevKey && prevKey !== selectedLocKey) {
+      const prevOv = jp?.overlayByKey?.get(prevKey);
+      if (prevOv && jp) {
+        if (prevOv.marker.__iconSig !== prevOv.normalIconSig) {
+          prevOv.marker.setIcon(
+            jp.getMarkerSprite(prevOv.loc.entregas, prevOv.isHotspot, false, prevOv.baseScale)
+          );
+          prevOv.marker.__iconSig = prevOv.normalIconSig;
+        }
+        if (prevOv.marker.__zIndex !== prevOv.baseZIndex) {
+          prevOv.marker.setZIndex(prevOv.baseZIndex);
+          prevOv.marker.__zIndex = prevOv.baseZIndex;
+        }
+      }
+    }
 
-      ov.circle.setOptions({
-        strokeColor: isSelected ? '#ffffff' : ov.baseStroke,
-        strokeWeight: isSelected ? 2.5 : 1.5,
-        fillColor: isSelected ? '#00D4FF' : ov.baseFill,
-        fillOpacity: isSelected ? 0.34 : ov.baseFillOpacity,
-      });
-
-      ov.marker.setIcon({
-        path: window.google.maps.SymbolPath.CIRCLE,
-        scale: isSelected ? 15 : ov.baseScale,
-        fillColor: isSelected ? '#00D4FF' : ov.baseFill,
-        fillOpacity: 0.96,
-        strokeColor: '#ffffff',
-        strokeWeight: isSelected ? 2.5 : 1.5,
-      });
-      ov.marker.setZIndex(isSelected ? 999 : 100 - ov.idx);
-    });
+    const activeItem = selectedLocKey ? jp?.overlayByKey?.get(selectedLocKey) || null : null;
+    if (activeItem && jp) {
+      if (activeItem.marker.__iconSig !== activeItem.selectedIconSig) {
+        activeItem.marker.setIcon(
+          jp.getMarkerSprite(activeItem.loc.entregas, activeItem.isHotspot, true, activeItem.baseScale)
+        );
+        activeItem.marker.__iconSig = activeItem.selectedIconSig;
+      }
+      if (activeItem.marker.__zIndex !== 999) {
+        activeItem.marker.setZIndex(999);
+        activeItem.marker.__zIndex = 999;
+      }
+    }
 
     if (activeItem) {
       const { loc, marker } = activeItem;
-      map.panTo(loc.coords);
       if ((map.getZoom() || 10) < 15) {
-        map.setZoom(15);
+        if (typeof map.moveCamera === 'function') {
+          map.moveCamera({ center: loc.coords, zoom: 15 });
+        } else {
+          map.setCenter(loc.coords);
+          map.setZoom(15);
+        }
+      } else {
+        map.panTo(loc.coords);
       }
       if (infoWindowRef.current) {
         infoWindowRef.current.setContent(`

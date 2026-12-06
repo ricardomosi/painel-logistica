@@ -238,7 +238,7 @@ export default function DashboardView() {
       }
     }
 
-    const batch = Array.from(new Set(unresolvedUrls)).slice(0, 15);
+    const batch = Array.from(new Set(unresolvedUrls)).slice(0, 45);
     if (batch.length === 0) return undefined;
 
     let cancelled = false;
@@ -248,7 +248,10 @@ export default function DashboardView() {
     resolveShortMapsUrlsBatch(batch)
       .then((updatedCache) => {
         if (!cancelled && updatedCache) {
-          setShortMapsCache(updatedCache);
+          setShortMapsCache((prev) => {
+            const hasDiff = Object.keys(updatedCache).some((k) => updatedCache[k] !== prev?.[k]);
+            return hasDiff ? updatedCache : prev;
+          });
         }
       })
       .finally(() => {

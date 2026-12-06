@@ -186,54 +186,69 @@ export async function resolveShortMapsUrlsBatch(urls = []) {
     )
   );
 
-  const pendingRedirect = uniqueUrls.filter((u) => !existingCache[u]).slice(0, 15);
+  const pendingRedirect = uniqueUrls.filter((u) => !existingCache[u]).slice(0, 45);
   const nextCache = { ...existingCache };
   let changed = false;
 
   if (pendingRedirect.length > 0) {
-    try {
-      const res = await fetch(RESOLVER_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ urls: pendingRedirect, reverseGeocode: false }),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        const results = json?.results || {};
-        for (const urlKey of pendingRedirect) {
-          const entry = results[urlKey];
-          if (entry?.ok) {
-            nextCache[urlKey] = entry;
-            changed = true;
-          }
-        }
-      }
-    } catch {
-      // Ignore transient network failure
+    const serverChunks = [];
+    for (let i = 0; i < pendingRedirect.length; i += 15) {
+      serverChunks.push(pendingRedirect.slice(i, i + 15));
     }
+
+    await Promise.all(
+      serverChunks.map(async (chunk) => {
+        try {
+          const res = await fetch(RESOLVER_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ urls: chunk, reverseGeocode: false }),
+          });
+          if (res.ok) {
+            const json = await res.json();
+            const results = json?.results || {};
+            for (const urlKey of chunk) {
+              const entry = results[urlKey];
+              if (entry?.ok) {
+                nextCache[urlKey] = entry;
+                changed = true;
+              }
+            }
+          }
+        } catch {
+          // Ignore transient network failure
+        }
+      })
+    );
   }
 
   // Enrich coordinates missing city/street labels using Google Maps Geocoder in browser
   if (hasGoogleMapsGeocoder()) {
     const needEnrich = uniqueUrls
       .filter((u) => nextCache[u]?.ok && !nextCache[u]?.city)
-      .slice(0, 10);
+      .slice(0, 18);
 
-    for (let i = 0; i < needEnrich.length; i += 1) {
-      const u = needEnrich[i];
-      const upgraded = await enrichEntryWithBrowserGeocoder(nextCache[u]);
-      if (upgraded && (upgraded.formattedAddress !== nextCache[u].formattedAddress || upgraded.city !== nextCache[u].city)) {
-        nextCache[u] = upgraded;
-        changed = true;
-      }
-      if (i < needEnrich.length - 1) {
-        await new Promise((r) => setTimeout(r, 80));
-      }
+    const ENRICH_CONCURRENCY = 3;
+    for (let i = 0; i < needEnrich.length; i += ENRICH_CONCURRENCY) {
+      const group = needEnrich.slice(i, i + ENRICH_CONCURRENCY);
+      await Promise.all(
+        group.map(async (u) => {
+          const upgraded = await enrichEntryWithBrowserGeocoder(nextCache[u]);
+          if (
+            upgraded &&
+            (upgraded.formattedAddress !== nextCache[u].formattedAddress || upgraded.city !== nextCache[u].city)
+          ) {
+            nextCache[u] = upgraded;
+            changed = true;
+          }
+        })
+      );
     }
   }
 
   if (changed) {
     saveShortMapsCache(nextCache);
+    return nextCache;
   }
-  return nextCache;
+  return existingCache;
 }
