@@ -9,9 +9,11 @@ import {
   Layers,
   Lock,
   Unlock,
+  BarChart3,
 } from 'lucide-react';
 import { loadGeocodeCache, saveGeocodeCache } from '../../lib/locationUtils';
 import { formatCurrencyBRL } from '../../lib/reportAnalytics';
+import CompanyDeliveriesModal from './CompanyDeliveriesModal';
 
 const MOSSORO_CENTER = { lat: -5.1882, lng: -37.3441 };
 
@@ -35,6 +37,9 @@ export default function DeliveryHeatmap({
   heightClass = 'h-[320px] sm:h-[360px]',
   maxLocationsList = 10,
   isResolvingShortLinks = false,
+  onInspectLocation = null,
+  custoKm = 5.24,
+  formattedPeriod = '',
 }) {
   const heatmapBlockRef = useRef(null);
   const mapContainerRef = useRef(null);
@@ -49,6 +54,7 @@ export default function DeliveryHeatmap({
 
   const [geocodeCache, setGeocodeCache] = useState(() => loadGeocodeCache());
   const [selectedLocKey, setSelectedLocKey] = useState(null);
+  const [internalInspectedLoc, setInternalInspectedLoc] = useState(null);
   const [googleMapsReady, setGoogleMapsReady] = useState(
     () => typeof window !== 'undefined' && Boolean(window.google?.maps?.Map)
   );
@@ -266,11 +272,11 @@ export default function DeliveryHeatmap({
           : new Map();
 
       const getMarkerSprite = (count, isHotspot, isSelected, baseScale) => {
-        const radius = Math.round(isSelected ? 15 : baseScale);
+        const radius = isSelected ? Math.max(Math.round(baseScale) + 1, 15) : Math.max(Math.round(baseScale), 11);
         const fill = isSelected ? '#00D4FF' : isHotspot ? '#F07127' : '#0081A7';
         const strokeWidth = isSelected ? 2.5 : 1.5;
-        const cacheKey = `${count}|${fill}|${radius}|${strokeWidth}`;
-        const pad = isSelected ? 5 : 3;
+        const cacheKey = `pin|${count}|${fill}|${radius}|${strokeWidth}`;
+        const pad = 2;
         const diameter = (radius + pad) * 2;
 
         let url = spriteCache.get(cacheKey);
@@ -287,13 +293,6 @@ export default function DeliveryHeatmap({
             ctx.clearRect(0, 0, diameter, diameter);
             const cx = diameter / 2;
             const cy = diameter / 2;
-
-            if (isSelected) {
-              ctx.beginPath();
-              ctx.arc(cx, cy, radius + 3.5, 0, Math.PI * 2);
-              ctx.fillStyle = 'rgba(0, 212, 255, 0.28)';
-              ctx.fill();
-            }
 
             ctx.beginPath();
             ctx.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -325,192 +324,7 @@ export default function DeliveryHeatmap({
         };
       };
 
-      const createHeatOverlay = () => {
-        if (typeof window.google?.maps?.OverlayView !== 'function') return null;
-
-        class CanvasHeatOverlay extends window.google.maps.OverlayView {
-          constructor() {
-            super();
-            this.points = [];
-            this.maxEntregas = 1;
-            this.selectedKey = null;
-            this.canvas = null;
-            this.ctx = null;
-            this.rafId = null;
-            this.lastCenterPx = null;
-            this.lastZoom = null;
-            this.listeners = [];
-            this.latLngByKey = new Map();
-          }
-
-          onAdd() {
-            const canvas = document.createElement('canvas');
-            canvas.style.position = 'absolute';
-            canvas.style.pointerEvents = 'none';
-            this.canvas = canvas;
-            this.ctx = canvas.getContext('2d');
-            this.getPanes()?.overlayLayer?.appendChild(canvas);
-
-            this.listeners = [
-              map.addListener('center_changed', () => {
-                const proj = this.getProjection();
-                const c = map.getCenter();
-                if (!proj || !c || !this.lastCenterPx) return;
-                const px = proj.fromLatLngToDivPixel(c);
-                if (!px) return;
-                if (
-                  Math.abs(px.x - this.lastCenterPx.x) > 140 ||
-                  Math.abs(px.y - this.lastCenterPx.y) > 140 ||
-                  map.getZoom() !== this.lastZoom
-                ) {
-                  this.scheduleDraw();
-                }
-              }),
-              map.addListener('zoom_changed', () => this.scheduleDraw()),
-              map.addListener('idle', () => this.scheduleDraw()),
-            ];
-          }
-
-          onRemove() {
-            if (this.rafId) {
-              cancelAnimationFrame(this.rafId);
-              this.rafId = null;
-            }
-            this.listeners.forEach((l) => window.google?.maps?.event?.removeListener(l));
-            this.listeners = [];
-            if (this.canvas?.parentNode) {
-              this.canvas.parentNode.removeChild(this.canvas);
-            }
-            this.canvas = null;
-            this.ctx = null;
-          }
-
-          setData(nextPoints, maxEntregas, selectedKey) {
-            this.points = Array.isArray(nextPoints) ? nextPoints : [];
-            this.maxEntregas = Math.max(maxEntregas || 1, 1);
-            this.selectedKey = selectedKey || null;
-            this.scheduleDraw();
-          }
-
-          setSelectedKey(selectedKey) {
-            const normalized = selectedKey || null;
-            if (this.selectedKey === normalized) return;
-            this.selectedKey = normalized;
-            this.scheduleDraw();
-          }
-
-          scheduleDraw() {
-            if (this.rafId || !this.canvas) return;
-            this.rafId = requestAnimationFrame(() => {
-              this.rafId = null;
-              this.draw();
-            });
-          }
-
-          draw() {
-            const canvas = this.canvas;
-            const ctx = this.ctx;
-            const proj = this.getProjection();
-            const mapDiv = map.getDiv();
-            const center = map.getCenter();
-            const zoom = map.getZoom();
-            if (!canvas || !ctx || !proj || !mapDiv || !center || typeof zoom !== 'number') return;
-
-            const w = mapDiv.offsetWidth;
-            const h = mapDiv.offsetHeight;
-            if (w <= 0 || h <= 0) return;
-
-            const centerPx = proj.fromLatLngToDivPixel(center);
-            if (!centerPx) return;
-            this.lastCenterPx = centerPx;
-            this.lastZoom = zoom;
-
-            const pad = 220;
-            const cssW = w + pad * 2;
-            const cssH = h + pad * 2;
-            const left = centerPx.x - w / 2 - pad;
-            const top = centerPx.y - h / 2 - pad;
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-            canvas.style.left = `${Math.round(left)}px`;
-            canvas.style.top = `${Math.round(top)}px`;
-
-            const targetW = Math.round(cssW * dpr);
-            const targetH = Math.round(cssH * dpr);
-            if (canvas.width !== targetW || canvas.height !== targetH) {
-              canvas.width = targetW;
-              canvas.height = targetH;
-              canvas.style.width = `${cssW}px`;
-              canvas.style.height = `${cssH}px`;
-            }
-
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.clearRect(0, 0, cssW, cssH);
-            if (!this.points.length) return;
-
-            const pow2Zoom = Math.pow(2, zoom);
-            for (let idx = 0; idx < this.points.length; idx += 1) {
-              const loc = this.points[idx];
-              let ll = this.latLngByKey.get(loc.key);
-              if (
-                !ll ||
-                Math.abs(ll.lat() - loc.coords.lat) > 1e-6 ||
-                Math.abs(ll.lng() - loc.coords.lng) > 1e-6
-              ) {
-                ll = new window.google.maps.LatLng(loc.coords.lat, loc.coords.lng);
-                if (this.latLngByKey.size > 1000) this.latLngByKey.clear();
-                this.latLngByKey.set(loc.key, ll);
-              }
-
-              const ptPx = proj.fromLatLngToDivPixel(ll);
-              if (!ptPx) continue;
-
-              const x = ptPx.x - left;
-              const y = ptPx.y - top;
-              const ratio = loc.entregas / this.maxEntregas;
-              const meters = 520 + Math.sqrt(loc.entregas) * 650;
-              const metersPerPx =
-                (156543.03392 * Math.cos((loc.coords.lat * Math.PI) / 180)) / pow2Zoom;
-              const minGlowR = 26 + ratio * 22;
-              const r = Math.min(Math.max(meters / Math.max(metersPerPx, 0.01), minGlowR), 210);
-
-              if (x + r < 0 || x - r > cssW || y + r < 0 || y - r > cssH) continue;
-
-              const isSelected = Boolean(this.selectedKey && this.selectedKey === loc.key);
-              const isHotspot = idx < 3;
-              const alpha = isSelected ? 0.36 : 0.2 + ratio * 0.24;
-              const rgb = isSelected ? '0, 212, 255' : isHotspot ? '240, 113, 39' : '0, 129, 167';
-
-              const grad = ctx.createRadialGradient(x, y, Math.min(r * 0.14, 10), x, y, r);
-              grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
-              grad.addColorStop(0.66, `rgba(${rgb}, ${(alpha * 0.5).toFixed(3)})`);
-              grad.addColorStop(1, `rgba(${rgb}, 0)`);
-
-              ctx.fillStyle = grad;
-              ctx.beginPath();
-              ctx.arc(x, y, r, 0, Math.PI * 2);
-              ctx.fill();
-
-              ctx.strokeStyle = isSelected
-                ? 'rgba(255, 255, 255, 0.85)'
-                : isHotspot
-                  ? 'rgba(253, 186, 116, 0.55)'
-                  : 'rgba(56, 189, 248, 0.45)';
-              ctx.lineWidth = isSelected ? 2 : 1.1;
-              ctx.beginPath();
-              ctx.arc(x, y, r * 0.96, 0, Math.PI * 2);
-              ctx.stroke();
-            }
-          }
-        }
-
-        const layer = new CanvasHeatOverlay();
-        layer.setMap(map);
-        return layer;
-      };
-
       const jpState = {
-        heatLayer: createHeatOverlay(),
         overlayByKey: new Map(),
         markerPool: new Map(),
         getMarkerSprite,
@@ -532,19 +346,13 @@ export default function DeliveryHeatmap({
     if (!lockedKey && infoWindowRef.current) {
       infoWindowRef.current.close();
     }
-    overlaysRef.current.forEach((ov) => {
-      try {
-        window.google.maps.event.clearInstanceListeners(ov.circle);
-        window.google.maps.event.clearInstanceListeners(ov.marker);
-      } catch {
-        // Ignore cleanup errors
-      }
-      ov.circle.setMap(null);
-      ov.marker.setMap(null);
-    });
     overlaysRef.current = [];
 
     if (points.length === 0) {
+      map.__jpState?.overlayByKey?.clear();
+      map.__jpState?.markerPool?.forEach((m) => {
+        if (m.getMap()) m.setMap(null);
+      });
       if (!lockedKey) {
         map.setCenter(MOSSORO_CENTER);
         map.setZoom(11);
@@ -561,7 +369,6 @@ export default function DeliveryHeatmap({
     const maxEntregas = Math.max(...points.map((p) => p.entregas), 1);
 
     jp?.overlayByKey?.clear();
-    jp?.heatLayer?.setData(points, maxEntregas, lockedKey || null);
 
     const seenKeys = new Set();
 
@@ -595,21 +402,33 @@ export default function DeliveryHeatmap({
             ? jp.getMarkerSprite(loc.entregas, isHotspot, isSelected, baseScale)
             : undefined,
           zIndex,
-          optimized: true,
+          optimized: points.length > 500,
+          clickable: true,
         });
         marker.__locKey = loc.key;
         marker.__lat = position.lat;
         marker.__lng = position.lng;
         marker.__iconSig = iconSig;
         marker.__zIndex = zIndex;
+        marker.__hasClickListener = true;
         marker.addListener('click', () => {
           const clickedKey = marker.__locKey;
+          if (!clickedKey) return;
           selectedLocKeyRef.current = clickedKey;
           jp?.setSelectedLocKeyRef.current?.(clickedKey);
         });
         jp?.markerPool?.set(loc.key, marker);
       } else {
         marker.__locKey = loc.key;
+        if (!marker.__hasClickListener) {
+          marker.__hasClickListener = true;
+          marker.addListener('click', () => {
+            const clickedKey = marker.__locKey;
+            if (!clickedKey) return;
+            selectedLocKeyRef.current = clickedKey;
+            jp?.setSelectedLocKeyRef.current?.(clickedKey);
+          });
+        }
         if (marker.__lat !== position.lat || marker.__lng !== position.lng) {
           marker.setPosition(position);
           marker.__lat = position.lat;
@@ -667,6 +486,31 @@ export default function DeliveryHeatmap({
     return undefined;
   }, [googleMapsReady, pointsSignature, fitMapToOverview]);
 
+  // Cleanup pooled Google Maps markers only when component unmounts
+  useEffect(() => {
+    return () => {
+      const pool = googleMapRef.current?.__jpState?.markerPool;
+      if (pool) {
+        pool.forEach((m) => {
+          try {
+            window.google?.maps?.event?.clearInstanceListeners(m);
+            m.setMap(null);
+          } catch {
+            // Ignore cleanup errors
+          }
+        });
+        pool.clear();
+      }
+      if (infoWindowRef.current) {
+        try {
+          infoWindowRef.current.close();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    };
+  }, []);
+
   // 2. Camera lock & highlight update when clicking a location — stays locked until another click or leaving the map block
   useEffect(() => {
     const prevKey = prevSelectedLocKeyRef.current;
@@ -680,7 +524,6 @@ export default function DeliveryHeatmap({
     const jp = map.__jpState;
     if (jp) {
       jp.setSelectedLocKeyRef.current = setSelectedLocKey;
-      jp.heatLayer?.setSelectedKey(selectedLocKey || null);
     }
 
     if (prevKey && prevKey !== selectedLocKey) {
@@ -715,26 +558,34 @@ export default function DeliveryHeatmap({
 
     if (activeItem) {
       const { loc, marker } = activeItem;
-      if ((map.getZoom() || 10) < 15) {
+      if ((map.getZoom() || 10) < 13.5) {
         if (typeof map.moveCamera === 'function') {
-          map.moveCamera({ center: loc.coords, zoom: 15 });
+          map.moveCamera({ center: loc.coords, zoom: 14 });
         } else {
           map.setCenter(loc.coords);
-          map.setZoom(15);
+          map.setZoom(14);
         }
       } else {
         map.panTo(loc.coords);
       }
       if (infoWindowRef.current) {
+        const safeKeyAttr = encodeURIComponent(String(loc.key || ''));
         infoWindowRef.current.setContent(`
-          <div style="font-family: 'Hanken Grotesk', sans-serif; color: #0f172a; min-width: 190px; padding: 2px;">
-            <div style="font-weight: 800; font-size: 13px; margin-bottom: 4px;">${loc.label}</div>
+          <div style="font-family: 'Hanken Grotesk', sans-serif; color: #0f172a; min-width: 210px; padding: 2px;">
+            <div style="font-weight: 800; font-size: 13px; margin-bottom: 3px;">${loc.label}</div>
             <div style="font-size: 11px; color: #475569; margin-bottom: 6px;">${loc.category} • ${loc.resolutionType}</div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11px; border-top: 1px solid #e2e8f0; padding-top: 6px;">
               <div><strong>${loc.entregas}</strong> entregas (${loc.sharePct.toFixed(1)}%)</div>
               <div><strong>${loc.km.toFixed(0)}</strong> km</div>
               <div style="grid-column: span 2; color: #0369a1; font-weight: 700;">Total: ${formatCurrencyBRL(loc.valorTotal)}</div>
             </div>
+            <button
+              type="button"
+              data-inspect-loc-key="${safeKeyAttr}"
+              style="margin-top: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 4px; background: #0081A7; color: #ffffff; font-size: 11px; font-weight: 700; cursor: pointer; text-transform: uppercase; letter-spacing: 0.04em;"
+            >
+              Ver Detalhes & Lista →
+            </button>
           </div>
         `);
         infoWindowRef.current.open({ map, anchor: marker, shouldFocus: false });
@@ -745,11 +596,12 @@ export default function DeliveryHeatmap({
     }
   }, [selectedLocKey, googleMapsReady, fitMapToOverview]);
 
-  // 3. Auto-unlock only when user clicks/interacts outside the entire map block
+  // 3. Auto-unlock only when user clicks/interacts outside the entire map block (ignoring open detail modal)
   useEffect(() => {
     if (!selectedLocKey) return undefined;
 
     const handlePointerDownOutside = (e) => {
+      if (e.target?.closest?.('#company-deliveries-modal')) return;
       const block = heatmapBlockRef.current;
       if (!block) return;
       if (!block.contains(e.target)) {
@@ -762,6 +614,18 @@ export default function DeliveryHeatmap({
       document.removeEventListener('pointerdown', handlePointerDownOutside, true);
     };
   }, [selectedLocKey]);
+
+  const openLocationDetails = useCallback(
+    (loc) => {
+      if (!loc) return;
+      if (typeof onInspectLocation === 'function') {
+        onInspectLocation(loc);
+      } else {
+        setInternalInspectedLoc(loc);
+      }
+    },
+    [onInspectLocation]
+  );
 
   const selectedLocation = useMemo(
     () => resolvedLocations.find((l) => l.key === selectedLocKey) || resolvedLocations[0] || null,
@@ -791,7 +655,20 @@ export default function DeliveryHeatmap({
   }, [mappablePoints]);
 
   return (
-    <div ref={heatmapBlockRef} id="delivery-heatmap-block" className="flex flex-col gap-3 min-w-0">
+    <div
+      ref={heatmapBlockRef}
+      id="delivery-heatmap-block"
+      className="flex flex-col gap-3 min-w-0"
+      onClickCapture={(e) => {
+        const inspectBtn = e.target?.closest?.('[data-inspect-loc-key]');
+        if (!inspectBtn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rawKey = decodeURIComponent(inspectBtn.getAttribute('data-inspect-loc-key') || '');
+        const found = resolvedLocations.find((l) => l.key === rawKey);
+        if (found) openLocationDetails(found);
+      }}
+    >
       {/* Coverage Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <div className="bg-[#020D1A]/75 border border-white/10 rounded-[4px] px-3 py-2 flex items-center justify-between gap-2 min-w-0">
@@ -921,15 +798,6 @@ export default function DeliveryHeatmap({
                         <circle
                           cx={node.x}
                           cy={node.y}
-                          r={node.r * 0.55}
-                          fill={color}
-                          fillOpacity="0.22"
-                          stroke={color}
-                          strokeWidth="0.4"
-                        />
-                        <circle
-                          cx={node.x}
-                          cy={node.y}
                           r={Math.max(node.r * 0.28, 2.2)}
                           fill={color}
                           stroke="#ffffff"
@@ -980,17 +848,29 @@ export default function DeliveryHeatmap({
                       {selectedLocation.label}
                     </div>
                   </div>
-                  {selectedLocation.sampleAddress && selectedLocation.sampleAddress.startsWith('http') && (
-                    <a
-                      href={selectedLocation.sampleAddress}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[#00D4FF] hover:text-white shrink-0 p-1"
-                      title="Abrir link de localização"
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      id="btn-inspect-selected-location"
+                      type="button"
+                      onClick={() => openLocationDetails(selectedLocation)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] bg-[#0081A7] hover:bg-[#0099c4] text-white text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer"
+                      title="Abrir indicadores financeiros, tempo e lista de entregas deste local"
                     >
-                      <ExternalLink size={13} />
-                    </a>
-                  )}
+                      <BarChart3 size={11} />
+                      <span>Detalhes</span>
+                    </button>
+                    {selectedLocation.sampleAddress && selectedLocation.sampleAddress.startsWith('http') && (
+                      <a
+                        href={selectedLocation.sampleAddress}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#00D4FF] hover:text-white shrink-0 p-1"
+                        title="Abrir link de localização"
+                      >
+                        <ExternalLink size={13} />
+                      </a>
+                    )}
+                  </div>
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] font-data-mono tabular-nums text-slate-300">
                   <span>
@@ -1033,48 +913,65 @@ export default function DeliveryHeatmap({
             {resolvedLocations.slice(0, maxLocationsList).map((loc) => {
               const isSelected = selectedLocation?.key === loc.key;
               return (
-                <button
+                <div
                   key={loc.key}
-                  type="button"
-                  onClick={() => setSelectedLocKey(loc.key)}
-                  className={`w-full text-left px-3.5 py-2.5 transition-colors flex items-center justify-between gap-3 ${
+                  className={`flex items-stretch justify-between gap-1.5 transition-colors ${
                     isSelected ? 'bg-[#0081A7]/25 border-l-2 border-l-[#00D4FF]' : 'hover:bg-white/[0.04]'
                   }`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`inline-flex items-center justify-center w-5 h-5 rounded-[4px] text-[10px] font-bold font-data-mono shrink-0 ${
-                          loc.rank <= 3
-                            ? 'bg-[#F07127]/25 text-[#F07127] border border-[#F07127]/40'
-                            : 'bg-[#0081A7]/20 text-[#00D4FF] border border-[#0081A7]/30'
-                        }`}
-                      >
-                        {loc.rank}
-                      </span>
-                      <span className="text-xs font-bold text-white truncate" title={loc.label}>
-                        {loc.label}
-                      </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLocKey(loc.key)}
+                    className="flex-1 min-w-0 text-left pl-3.5 pr-1 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`inline-flex items-center justify-center w-5 h-5 rounded-[4px] text-[10px] font-bold font-data-mono shrink-0 ${
+                            loc.rank <= 3
+                              ? 'bg-[#F07127]/25 text-[#F07127] border border-[#F07127]/40'
+                              : 'bg-[#0081A7]/20 text-[#00D4FF] border border-[#0081A7]/30'
+                          }`}
+                        >
+                          {loc.rank}
+                        </span>
+                        <span className="text-xs font-bold text-white truncate" title={loc.label}>
+                          {loc.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400 pl-7">
+                        <span className="px-1.5 py-0.5 rounded-[4px] bg-white/5 text-slate-300">
+                          {loc.category}
+                        </span>
+                        <span className={loc.coords ? 'text-emerald-400' : 'text-amber-400'}>
+                          {loc.coords ? 'Plotado no mapa' : loc.resolutionType}
+                        </span>
+                      </div>
                     </div>
-                    <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400 pl-7">
-                      <span className="px-1.5 py-0.5 rounded-[4px] bg-white/5 text-slate-300">
-                        {loc.category}
-                      </span>
-                      <span className={loc.coords ? 'text-emerald-400' : 'text-amber-400'}>
-                        {loc.coords ? 'Plotado no mapa' : loc.resolutionType}
-                      </span>
-                    </div>
-                  </div>
 
-                  <div className="text-right shrink-0 font-data-mono tabular-nums">
-                    <div className="text-sm font-bold text-white">
-                      {loc.entregas} <span className="text-[10px] font-normal text-slate-400">entregas</span>
+                    <div className="text-right shrink-0 font-data-mono tabular-nums">
+                      <div className="text-sm font-bold text-white">
+                        {loc.entregas} <span className="text-[10px] font-normal text-slate-400">entregas</span>
+                      </div>
+                      <div className="text-[11px] text-[#00D4FF]">
+                        {loc.sharePct.toFixed(1)}% • {loc.km.toFixed(0)} km
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[#00D4FF]">
-                      {loc.sharePct.toFixed(1)}% • {loc.km.toFixed(0)} km
-                    </div>
-                  </div>
-                </button>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedLocKey(loc.key);
+                      openLocationDetails(loc);
+                    }}
+                    className="px-2.5 my-2 mr-2.5 rounded-[4px] bg-[#07182c] hover:bg-[#0081A7] border border-white/10 hover:border-[#00D4FF]/60 text-[10px] font-bold uppercase tracking-wider text-[#00D4FF] hover:text-white flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+                    title={`Abrir indicadores e lista de entregas de ${loc.label}`}
+                  >
+                    <BarChart3 size={12} />
+                    <span className="hidden sm:inline">Detalhes</span>
+                  </button>
+                </div>
               );
             })}
 
@@ -1086,6 +983,22 @@ export default function DeliveryHeatmap({
           </div>
         </div>
       </div>
+
+      {internalInspectedLoc && !onInspectLocation && (
+        <CompanyDeliveriesModal
+          entity={{
+            mode: 'location',
+            title: internalInspectedLoc.label,
+            category: internalInspectedLoc.category,
+            externalUrl: internalInspectedLoc.sampleAddress,
+            deliveries: internalInspectedLoc.deliveries || [],
+          }}
+          custoKm={custoKm}
+          formattedPeriod={formattedPeriod}
+          totalPeriodDeliveries={coverageStats.totalEntregas}
+          onClose={() => setInternalInspectedLoc(null)}
+        />
+      )}
     </div>
   );
 }

@@ -34,6 +34,7 @@ import {
   BarChart3,
 } from 'lucide-react';
 import DeliveryHeatmap from './DeliveryHeatmap';
+import CompanyDeliveriesModal from './CompanyDeliveriesModal';
 import { formatCurrencyBRL, formatDurationHours } from '../../lib/reportAnalytics';
 import { downloadReportExcel } from '../../lib/reportExportExcel';
 import { downloadReportPdf } from '../../lib/reportExportPdf';
@@ -149,6 +150,7 @@ export default function FullScreenReportModal({
   const [clientViewMode, setClientViewMode] = useState('monthly');
   const [locationViewMode, setLocationViewMode] = useState('monthly');
   const [exportingType, setExportingType] = useState(null);
+  const [inspectedEntity, setInspectedEntity] = useState(null);
 
   const monthlyVolumeChartRef = useRef(null);
   const otifMonthlyChartRef = useRef(null);
@@ -158,7 +160,10 @@ export default function FullScreenReportModal({
   const locationsChartRef = useRef(null);
 
   useEffect(() => {
-    if (!isOpen) return undefined;
+    if (!isOpen) {
+      setInspectedEntity(null);
+      return undefined;
+    }
     const handleKey = (e) => {
       if (e.key === 'Escape') onClose?.();
     };
@@ -1128,10 +1133,25 @@ export default function FullScreenReportModal({
               </thead>
               <tbody className="divide-y divide-white/5">
                 {(clients?.ranking || []).slice(0, 25).map((cli, idx) => (
-                  <tr key={cli.cliente} className="hover:bg-white/[0.03]">
+                  <tr
+                    key={cli.cliente}
+                    onClick={() =>
+                      setInspectedEntity({
+                        mode: 'client',
+                        title: cli.cliente,
+                        category: 'Empresa / Cliente',
+                        deliveries: cli.deliveries || [],
+                      })
+                    }
+                    className="hover:bg-white/[0.05] cursor-pointer transition-colors"
+                    title={`Clique para ver indicadores e entregas de ${cli.cliente}`}
+                  >
                     <td className="py-2 px-3 text-slate-400">{idx + 1}</td>
                     <td className="py-2 px-3 font-hanken font-semibold text-white max-w-[260px] truncate" title={cli.cliente}>
-                      {cli.cliente}
+                      <span className="inline-flex items-center gap-1.5 max-w-full">
+                        <span className="truncate">{cli.cliente}</span>
+                        <BarChart3 size={12} className="text-[#00D4FF] shrink-0 opacity-75" />
+                      </span>
                     </td>
                     {clientViewMode === 'monthly' ? (
                       <>
@@ -1179,6 +1199,17 @@ export default function FullScreenReportModal({
             mapStats={locations?.mapStats || null}
             heightClass="h-[290px] sm:h-[340px]"
             maxLocationsList={12}
+            custoKm={meta?.custoKm || 5.24}
+            formattedPeriod={meta?.formattedPeriod || ''}
+            onInspectLocation={(loc) =>
+              setInspectedEntity({
+                mode: 'location',
+                title: loc.label,
+                category: loc.category,
+                externalUrl: loc.sampleAddress,
+                deliveries: loc.deliveries || [],
+              })
+            }
           />
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 min-w-0 pt-2">
@@ -1218,9 +1249,25 @@ export default function FullScreenReportModal({
                 </thead>
                 <tbody className="divide-y divide-white/5">
                   {(locations?.ranking || []).slice(0, 20).map((loc) => (
-                    <tr key={loc.key} className="hover:bg-white/[0.03]">
+                    <tr
+                      key={loc.key}
+                      onClick={() =>
+                        setInspectedEntity({
+                          mode: 'location',
+                          title: loc.label,
+                          category: loc.category,
+                          externalUrl: loc.sampleAddress,
+                          deliveries: loc.deliveries || [],
+                        })
+                      }
+                      className="hover:bg-white/[0.05] cursor-pointer transition-colors"
+                      title={`Clique para ver indicadores e entregas de ${loc.label}`}
+                    >
                       <td className="py-2 px-3 font-hanken font-semibold text-white max-w-[210px] truncate" title={loc.label}>
-                        {loc.label}
+                        <span className="inline-flex items-center gap-1.5 max-w-full">
+                          <span className="truncate">{loc.label}</span>
+                          <BarChart3 size={12} className="text-[#00D4FF] shrink-0 opacity-75" />
+                        </span>
                       </td>
                       <td className="py-2 px-3 font-hanken text-[11px] text-slate-400">{loc.category}</td>
                       {locationViewMode === 'monthly' ? (
@@ -1256,6 +1303,14 @@ export default function FullScreenReportModal({
           </div>
         </section>
       </main>
+
+      <CompanyDeliveriesModal
+        entity={inspectedEntity}
+        onClose={() => setInspectedEntity(null)}
+        custoKm={meta?.custoKm || 5.24}
+        formattedPeriod={meta?.formattedPeriod || ''}
+        totalPeriodDeliveries={summary?.totalEntregas || 0}
+      />
     </div>,
     document.body
   );

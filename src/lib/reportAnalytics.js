@@ -133,6 +133,104 @@ export function isDeliveryInFull(delivery) {
   return false;
 }
 
+function createEntityMetricsAccumulator() {
+  return {
+    entregas: 0,
+    concluidas: 0,
+    emAndamento: 0,
+    pendentes: 0,
+    matrizCount: 0,
+    filialCount: 0,
+    km: 0,
+    custo: 0,
+    valorCarga: 0,
+    frete: 0,
+    valorTotal: 0,
+    lucro: 0,
+    saldoFrete: 0,
+    tempoMs: 0,
+    completedTimeCount: 0,
+    minTimeMs: null,
+    maxTimeMs: null,
+    totalOnTime: 0,
+    onTimeCount: 0,
+    totalInFull: 0,
+    inFullCount: 0,
+    ocorrenciasCount: 0,
+    deliveries: [],
+  };
+}
+
+function accumulateEntityMetrics(entity, stats, deliveryRecord) {
+  entity.entregas += 1;
+  if (stats.isConcluida) entity.concluidas += 1;
+  else if (stats.isEmAndamento) entity.emAndamento += 1;
+  else entity.pendentes += 1;
+
+  if (stats.isMatriz) entity.matrizCount += 1;
+  if (stats.isFilial) entity.filialCount += 1;
+
+  entity.km += stats.km;
+  entity.custo += stats.custo;
+  entity.valorCarga += stats.valCarga;
+  entity.frete += stats.frete;
+  entity.valorTotal += stats.valorTotal;
+  entity.lucro += stats.valorTotal - stats.custo;
+  entity.saldoFrete += stats.frete - stats.custo;
+
+  if (stats.durMs !== null) {
+    entity.tempoMs += stats.durMs;
+    entity.completedTimeCount += 1;
+    entity.minTimeMs = entity.minTimeMs === null ? stats.durMs : Math.min(entity.minTimeMs, stats.durMs);
+    entity.maxTimeMs = entity.maxTimeMs === null ? stats.durMs : Math.max(entity.maxTimeMs, stats.durMs);
+    entity.totalOnTime += 1;
+    if (stats.durMs <= 24 * 60 * 60 * 1000) {
+      entity.onTimeCount += 1;
+    }
+  }
+
+  if (stats.isConcluida) {
+    entity.totalInFull += 1;
+    if (stats.inFullOk) entity.inFullCount += 1;
+    else entity.ocorrenciasCount += 1;
+  }
+
+  if (deliveryRecord) {
+    entity.deliveries.push(deliveryRecord);
+  }
+}
+
+function finalizeEntityMetrics(entity, totalEntregas) {
+  const avgTimeH =
+    entity.completedTimeCount > 0 ? entity.tempoMs / entity.completedTimeCount / (1000 * 60 * 60) : 0;
+  const totalTimeH = entity.tempoMs / (1000 * 60 * 60);
+  const minTimeH = entity.minTimeMs !== null ? entity.minTimeMs / (1000 * 60 * 60) : 0;
+  const maxTimeH = entity.maxTimeMs !== null ? entity.maxTimeMs / (1000 * 60 * 60) : 0;
+  const onTimePct = entity.totalOnTime > 0 ? (entity.onTimeCount / entity.totalOnTime) * 100 : 0;
+  const inFullPct = entity.totalInFull > 0 ? (entity.inFullCount / entity.totalInFull) * 100 : 0;
+  const otifPct = (onTimePct / 100) * (inFullPct / 100) * 100;
+  const ticketMedio = entity.entregas > 0 ? entity.valorTotal / entity.entregas : 0;
+  const avgCostPerDelivery = entity.entregas > 0 ? entity.custo / entity.entregas : 0;
+  const margemLucroPct = entity.valorTotal > 0 ? (entity.lucro / entity.valorTotal) * 100 : 0;
+  const deliveries = [...entity.deliveries].sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+
+  return {
+    ...entity,
+    avgTimeH,
+    totalTimeH,
+    minTimeH,
+    maxTimeH,
+    onTimePct,
+    inFullPct,
+    otifPct,
+    ticketMedio,
+    avgCostPerDelivery,
+    margemLucroPct,
+    sharePct: totalEntregas > 0 ? (entity.entregas / totalEntregas) * 100 : 0,
+    deliveries,
+  };
+}
+
 function createEmptyMonthBucket(monthKey) {
   return {
     monthKey,
@@ -469,29 +567,84 @@ export function buildReportAnalytics({
       vehM.avgTimeH = vehM.tempoMs / vehM.completedTimeCount / (1000 * 60 * 60);
     }
 
-    // Clients aggregation (Total + Monthly)
     const clientName = String(card.cliente || 'Cliente não informado').trim() || 'Cliente não informado';
     const clientKey = clientName.toUpperCase();
+    const locInfo = normalizeDeliveryLocation(card, resolvedShortLinks);
+
+    // Romaneio items lookup (shared across materials & delivery details)
+    const romEntry = romaneioItemsByEntregaId instanceof Map
+      ? romaneioItemsByEntregaId.get(String(card.id))
+      : romaneioItemsByEntregaId?.[String(card.id)];
+    const items = romEntry?.itens || card.romaneio?.itens || [];
+
+    const deliveryRecord = {
+      id: card.id ?? `${dayKey}-${clientKey}-${summary.entregas}`,
+      dataRegistro: card.data_registro || card.created_at || card.data_inicio || '',
+      dataRegistroBr: formatDateBR(card.data_registro || card.created_at || card.data_inicio),
+      horaRegistro: card.hora_registro || '',
+      dataInicio: card.data_inicio || '',
+      horaInicio: card.hora_inicio || '',
+      dataConclusao: card.data_conclusao || '',
+      horaConclusao: card.hora_conclusao || '',
+      durationMs: durMs,
+      durationHours: durMs !== null ? durMs / (1000 * 60 * 60) : null,
+      status: card.status || 'pendente',
+      inFull: isConcluida ? inFullOk : null,
+      comoFoiEntrega: String(card.como_foi_entrega || '').trim(),
+      unidade: isFilial ? 'FILIAL' : 'MATRIZ',
+      cliente: clientName,
+      localLabel: locInfo.label,
+      localKey: locInfo.key,
+      endereco: String(card.endereco || '').trim(),
+      placa: placaRaw,
+      motorista: card.motorista?.nome || (placaRaw.match(/\(([^)]+)\)/)?.[1] || 'Rotativo'),
+      vendedor: vendRaw,
+      boleto: String(card.boleto || '').trim(),
+      km,
+      custo,
+      valorCarga: valCarga,
+      frete,
+      valorTotal,
+      lucro: valorTotal - custo,
+      saldoFrete: frete - custo,
+      numeroRomaneio: romEntry?.numero_romaneio || card.romaneio?.numero_romaneio || '',
+      itemsCount: items.length,
+      itens: items.map((it) => ({
+        codigo: it.codigo_material || '-',
+        nome: it.nome_material || 'Material',
+        unidade: it.unidade || 'UN',
+        quantidade: parseFloat(it.quantidade) || 0,
+        valorTotal: parseFloat(it.valor_total) || 0,
+      })),
+      isHistorical: Boolean(card.isHistorical),
+      sortKey: `${dayKey} ${card.hora_registro || '00:00:00'}`,
+    };
+
+    const entityStats = {
+      km,
+      custo,
+      valCarga,
+      frete,
+      valorTotal,
+      durMs,
+      isConcluida,
+      isEmAndamento,
+      isMatriz,
+      isFilial,
+      inFullOk,
+    };
+
+    // Clients aggregation (Total + Monthly + Full Delivery Metrics)
     if (!clientsMap.has(clientKey)) {
       clientsMap.set(clientKey, {
+        ...createEntityMetricsAccumulator(),
         cliente: clientName,
-        entregas: 0,
-        concluidas: 0,
-        km: 0,
-        valorCarga: 0,
-        frete: 0,
-        valorTotal: 0,
         lastDate: card.data_registro || '',
         byMonth: {},
       });
     }
     const cliObj = clientsMap.get(clientKey);
-    cliObj.entregas += 1;
-    if (isConcluida) cliObj.concluidas += 1;
-    cliObj.km += km;
-    cliObj.valorCarga += valCarga;
-    cliObj.frete += frete;
-    cliObj.valorTotal += valorTotal;
+    accumulateEntityMetrics(cliObj, entityStats, deliveryRecord);
     if (card.data_registro && (!cliObj.lastDate || card.data_registro > cliObj.lastDate)) {
       cliObj.lastDate = card.data_registro;
     }
@@ -504,8 +657,7 @@ export function buildReportAnalytics({
     cliObj.byMonth[monthKey].valorTotal += valorTotal;
     cliObj.byMonth[monthKey].km += km;
 
-    // Locations aggregation (Total + Monthly)
-    const locInfo = normalizeDeliveryLocation(card, resolvedShortLinks);
+    // Locations aggregation (Total + Monthly + Full Delivery Metrics)
     if (locInfo.isEmpty) mapStats.emptyAddressCount += 1;
     else if (locInfo.isShortUrl) mapStats.shortUrlCount += 1;
     else if (locInfo.explicitCoords) mapStats.explicitCoordsCount += 1;
@@ -514,13 +666,10 @@ export function buildReportAnalytics({
 
     if (!locationsMap.has(locInfo.key)) {
       locationsMap.set(locInfo.key, {
+        ...createEntityMetricsAccumulator(),
         key: locInfo.key,
         label: locInfo.label,
         category: locInfo.category,
-        entregas: 0,
-        concluidas: 0,
-        valorTotal: 0,
-        km: 0,
         sampleAddress: locInfo.rawAddress,
         isShortUrl: locInfo.isShortUrl,
         isEmpty: locInfo.isEmpty,
@@ -532,10 +681,7 @@ export function buildReportAnalytics({
       });
     }
     const locObj = locationsMap.get(locInfo.key);
-    locObj.entregas += 1;
-    if (isConcluida) locObj.concluidas += 1;
-    locObj.valorTotal += valorTotal;
-    locObj.km += km;
+    accumulateEntityMetrics(locObj, entityStats, deliveryRecord);
     if (locInfo.rawAddress) locObj.rawSamples.add(locInfo.rawAddress);
     if (!locObj.explicitCoords && locInfo.explicitCoords) locObj.explicitCoords = locInfo.explicitCoords;
     if (!locObj.presetCoords && locInfo.presetCoords) locObj.presetCoords = locInfo.presetCoords;
@@ -547,12 +693,6 @@ export function buildReportAnalytics({
     locObj.byMonth[monthKey].entregas += 1;
     locObj.byMonth[monthKey].valorTotal += valorTotal;
     locObj.byMonth[monthKey].km += km;
-
-    // Romaneio items aggregation (Materials sold)
-    const romEntry = romaneioItemsByEntregaId instanceof Map
-      ? romaneioItemsByEntregaId.get(String(card.id))
-      : romaneioItemsByEntregaId?.[String(card.id)];
-    const items = romEntry?.itens || card.romaneio?.itens || [];
 
     if (items.length > 0) {
       entregasComRomaneio += 1;
@@ -669,19 +809,14 @@ export function buildReportAnalytics({
     );
 
   const clientsRanking = Array.from(clientsMap.values())
-    .map((c) => ({
-      ...c,
-      ticketMedio: c.entregas > 0 ? c.valorTotal / c.entregas : 0,
-      sharePct: summary.entregas > 0 ? (c.entregas / summary.entregas) * 100 : 0,
-    }))
+    .map((c) => finalizeEntityMetrics(c, summary.entregas))
     .sort((a, b) => (b.entregas !== a.entregas ? b.entregas - a.entregas : b.valorTotal - a.valorTotal));
 
   const locationsRanking = Array.from(locationsMap.values())
     .map((l) => ({
-      ...l,
+      ...finalizeEntityMetrics(l, summary.entregas),
       rawAddressesCount: l.rawSamples.size,
       rawSamples: Array.from(l.rawSamples),
-      sharePct: summary.entregas > 0 ? (l.entregas / summary.entregas) * 100 : 0,
     }))
     .sort((a, b) => (b.entregas !== a.entregas ? b.entregas - a.entregas : b.valorTotal - a.valorTotal));
 

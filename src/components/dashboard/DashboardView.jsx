@@ -34,6 +34,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   SlidersHorizontal,
+  BarChart3,
 } from 'lucide-react';
 import { useLogistics } from '../../contexts/LogisticsContext';
 import { fetchAllHistoricalDeliveries, fetchAllRomaneioItemsMap } from '../../services/reportsService';
@@ -50,6 +51,7 @@ import { downloadReportExcel } from '../../lib/reportExportExcel';
 import { downloadReportPdf } from '../../lib/reportExportPdf';
 import DeliveryHeatmap from './DeliveryHeatmap';
 import FullScreenReportModal from './FullScreenReportModal';
+import CompanyDeliveriesModal from './CompanyDeliveriesModal';
 
 ChartJS.register(
   CategoryScale,
@@ -167,6 +169,28 @@ export default function DashboardView() {
   const [materialsMode, setMaterialsMode] = useState('total');
   const [clientsMode, setClientsMode] = useState('total');
   const [activePreset, setActivePreset] = useState('all_history');
+  const [inspectedEntity, setInspectedEntity] = useState(null);
+
+  const handleInspectLocation = useCallback((loc) => {
+    if (!loc) return;
+    setInspectedEntity({
+      mode: 'location',
+      title: loc.label,
+      category: loc.category,
+      externalUrl: loc.sampleAddress,
+      deliveries: loc.deliveries || [],
+    });
+  }, []);
+
+  const handleInspectClient = useCallback((cli) => {
+    if (!cli) return;
+    setInspectedEntity({
+      mode: 'client',
+      title: cli.cliente,
+      category: 'Empresa / Cliente',
+      deliveries: cli.deliveries || [],
+    });
+  }, []);
 
   useEffect(() => {
     document.body.classList.add('theme-relatorio');
@@ -1268,9 +1292,17 @@ export default function DashboardView() {
               </thead>
               <tbody className="divide-y divide-white/5">
                 {clientsStats.ranking.slice(0, 10).map((cli) => (
-                  <tr key={cli.cliente} className="hover:bg-white/[0.03]">
+                  <tr
+                    key={cli.cliente}
+                    onClick={() => handleInspectClient(cli)}
+                    className="hover:bg-white/[0.05] cursor-pointer transition-colors"
+                    title={`Clique para abrir detalhes e entregas de ${cli.cliente}`}
+                  >
                     <td className="py-2 px-3 font-hanken font-semibold text-white max-w-[200px] truncate" title={cli.cliente}>
-                      {cli.cliente}
+                      <span className="inline-flex items-center gap-1.5 max-w-full">
+                        <span className="truncate">{cli.cliente}</span>
+                        <BarChart3 size={12} className="text-[#00D4FF] shrink-0 opacity-75" />
+                      </span>
                     </td>
                     {clientsMode === 'monthly' ? (
                       <>
@@ -1316,8 +1348,19 @@ export default function DashboardView() {
           heightClass="h-[300px] sm:h-[360px]"
           maxLocationsList={10}
           isResolvingShortLinks={isResolvingShortLinks}
+          onInspectLocation={handleInspectLocation}
+          custoKm={meta.custoKm}
+          formattedPeriod={meta.formattedPeriod}
         />
       </section>
+
+      <CompanyDeliveriesModal
+        entity={inspectedEntity}
+        onClose={() => setInspectedEntity(null)}
+        custoKm={meta.custoKm}
+        formattedPeriod={meta.formattedPeriod}
+        totalPeriodDeliveries={summary.totalEntregas}
+      />
 
       {/* FULL-SCREEN EXECUTIVE REPORT OVERLAY */}
       <FullScreenReportModal

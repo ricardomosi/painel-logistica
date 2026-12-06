@@ -385,3 +385,40 @@ test('reportExportPdf: builds crisp multi-month vector PDF across 9 months witho
   assert.equal(header, '%PDF');
 });
 
+test('reportAnalytics: attaches expenses, profit, average time, OTIF and delivery list per client & location', () => {
+  const analytics = buildReportAnalytics({
+    deliveries: createSampleDeliveries(),
+    romaneioItemsByEntregaId: createSampleRomaneiosMap(),
+    dateStart: '2026-09-01',
+    dateEnd: '2026-11-30',
+    custoKm: 5.0,
+  });
+
+  // Construtora Horizonte Ltda: id 101 (42.5km, 4h, 3500+250=3750, 2 items) & id 103 (75km, 6h, 4100+300=4400, 1 item)
+  const horizonte = analytics.clients.ranking.find((c) => c.cliente === 'Construtora Horizonte Ltda');
+  assert.ok(horizonte);
+  assert.equal(horizonte.entregas, 2);
+  assert.equal(horizonte.km, 117.5);
+  assert.equal(horizonte.custo, 117.5 * 5.0);
+  assert.equal(horizonte.valorTotal, 8150);
+  assert.equal(horizonte.lucro, 8150 - 117.5 * 5.0);
+  assert.equal(horizonte.avgTimeH, 5);
+  assert.equal(horizonte.otifPct, 100);
+  assert.equal(horizonte.deliveries.length, 2);
+  assert.equal(horizonte.deliveries[0].id, 103); // Sorted newest-first
+  assert.equal(horizonte.deliveries[1].itemsCount, 2);
+
+  // Barauna hub receives id 105 (88km, text) & Alto da Conceicao receives id 101 (42.5km, 2 items)
+  const barauna = analytics.locations.ranking.find((l) => l.key === 'barauna');
+  assert.ok(barauna);
+  assert.equal(barauna.entregas, 1);
+  assert.equal(barauna.deliveries.length, 1);
+  assert.equal(barauna.custo, 88 * 5.0);
+
+  const alto = analytics.locations.ranking.find((l) => l.key === 'alto-da-conceicao');
+  assert.ok(alto);
+  assert.equal(alto.entregas, 1);
+  assert.equal(alto.deliveries[0].itemsCount, 2);
+  assert.equal(alto.avgTimeH, 4);
+});
+
