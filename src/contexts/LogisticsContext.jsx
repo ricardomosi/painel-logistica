@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { deliveriesService } from '../services/deliveriesService';
 import { collectionsService } from '../services/collectionsService';
 import { adminService } from '../services/adminService';
+import { fetchLegacyArchive } from '../services/reportsService';
 import { useAuth } from './AuthContext';
 import { useSound } from './SoundContext';
 import { useSupabaseRealtime, broadcastLogisticsEvent } from '../hooks/useSupabaseRealtime';
@@ -70,6 +71,11 @@ export function LogisticsProvider({ children }) {
   // Data states
   const [deliveries, setDeliveries] = useState([]);
   const [collections, setCollections] = useState([]);
+  const [historicalDeliveries, setHistoricalDeliveries] = useState([]);
+  const [historicalCollections, setHistoricalCollections] = useState([]);
+  const [historicalLoading, setHistoricalLoading] = useState(false);
+  const [historicalLoaded, setHistoricalLoaded] = useState(false);
+  const [historicalError, setHistoricalError] = useState(null);
   const [drivers, setDrivers] = useState([]);
   const [vehicles, setVehicles] = useState([]);
   const [materials, setMaterials] = useState([]);
@@ -108,6 +114,40 @@ export function LogisticsProvider({ children }) {
   const syncPendingRef = useRef(false);
   const lastSyncAtRef = useRef(0);
   const trailingSyncTimerRef = useRef(null);
+  const historicalPromiseRef = useRef(null);
+
+  const ensureHistoricalArchiveLoaded = useCallback(async (force = false) => {
+    if (!force && historicalLoaded) {
+      return { deliveries: historicalDeliveries, collections: historicalCollections };
+    }
+    if (!force && historicalPromiseRef.current) {
+      return historicalPromiseRef.current;
+    }
+
+    const req = (async () => {
+      try {
+        setHistoricalLoading(true);
+        setHistoricalError(null);
+        const archive = await fetchLegacyArchive(force);
+        const dels = Array.isArray(archive?.deliveries) ? archive.deliveries : [];
+        const cols = Array.isArray(archive?.collections) ? archive.collections : [];
+        setHistoricalDeliveries(dels);
+        setHistoricalCollections(cols);
+        setHistoricalLoaded(true);
+        return { deliveries: dels, collections: cols };
+      } catch (err) {
+        const msg = err?.message || 'Falha ao carregar arquivo histórico pré-Set/26';
+        setHistoricalError(msg);
+        return { deliveries: [], collections: [] };
+      } finally {
+        setHistoricalLoading(false);
+        historicalPromiseRef.current = null;
+      }
+    })();
+
+    historicalPromiseRef.current = req;
+    return req;
+  }, [historicalLoaded, historicalDeliveries, historicalCollections]);
 
   const clearPushNotification = useCallback(() => {
     setPushNotification(null);
@@ -408,6 +448,15 @@ export function LogisticsProvider({ children }) {
     loadData();
   }, [loadData]);
 
+  // Warm legacy Mar-Sep 2026 Google Sheets archive silently once after initial render (0 Supabase egress)
+  useEffect(() => {
+    if (loading || historicalLoaded) return undefined;
+    const timer = setTimeout(() => {
+      ensureHistoricalArchiveLoaded().catch(() => {});
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [loading, historicalLoaded, ensureHistoricalArchiveLoaded]);
+
   // Visibility-aware fallback sync (60s only when active) + Focus/Visibility Handler
   useEffect(() => {
     const pollInterval = setInterval(() => {
@@ -516,6 +565,7 @@ export function LogisticsProvider({ children }) {
   };
 
   const moveDeliveryColumn = async (id, newColumn) => {
+    if (String(id).startsWith('legacy-')) return;
     // Optimistic UI update: preserves original creation date_registro & hora_registro
     setDeliveries(prev => prev.map(d => d.id === id ? {
       ...d,
@@ -613,6 +663,7 @@ export function LogisticsProvider({ children }) {
   };
 
   const moveCollectionColumn = async (id, newColumn) => {
+    if (String(id).startsWith('legacy-')) return;
     // Optimistic UI update: preserves original creation data_registro & hora_registro
     setCollections(prev => prev.map(c => c.id === id ? {
       ...c,
@@ -630,6 +681,7 @@ export function LogisticsProvider({ children }) {
   };
 
   const toggleDeliveryUrgent = async (id, currentVal) => {
+    if (String(id).startsWith('legacy-')) return;
     const nextVal = !currentVal;
     setDeliveries(prev => prev.map(d => (d.id === id ? { ...d, urgente: nextVal } : d)));
     try {
@@ -649,6 +701,7 @@ export function LogisticsProvider({ children }) {
   };
 
   const toggleCollectionUrgent = async (id, currentVal) => {
+    if (String(id).startsWith('legacy-')) return;
     const nextVal = !currentVal;
     setCollections(prev => prev.map(c => (c.id === id ? { ...c, urgente: nextVal } : c)));
     try {
@@ -703,14 +756,12 @@ export function LogisticsProvider({ children }) {
   }, [activeTab, showConfirm, playSuccess, addToast]);
 
   // ---------------- FILTERED DATA WITH RBAC ----------------
-  const filteredDeliveries = (Array.isArray(deliveries) ? deliveries : []).filter(item => {
+  const matchesDeliveryFilters = useCallback((item) => {
     if (!item) return false;
 
     // Se logado como motorista, exibe somente as entregas atribuídas a ele
-    if (isMotorista) {
-      if (!isItemForMotorista(item, profile)) {
-        return false;
-      }
+    if (isMotorista && !isItemForMotorista(item, profile)) {
+      return false;
     }
 
     if (searchTerm) {
@@ -732,16 +783,14 @@ export function LogisticsProvider({ children }) {
     if (selectedDockFilter !== 'all' && item.local_carregamento !== selectedDockFilter) return false;
 
     return true;
-  });
+  }, [isMotorista, profile, searchTerm, selectedVehicleFilter, selectedDriverFilter, selectedStatusFilter, selectedDockFilter]);
 
-  const filteredCollections = (Array.isArray(collections) ? collections : []).filter(item => {
+  const matchesCollectionFilters = useCallback((item) => {
     if (!item) return false;
 
     // Se logado como motorista, exibe somente as coletas atribuídas a ele
-    if (isMotorista) {
-      if (!isItemForMotorista(item, profile)) {
-        return false;
-      }
+    if (isMotorista && !isItemForMotorista(item, profile)) {
+      return false;
     }
 
     if (searchTerm) {
@@ -760,7 +809,12 @@ export function LogisticsProvider({ children }) {
     if (selectedStatusFilter !== 'all' && item.status !== selectedStatusFilter) return false;
 
     return true;
-  });
+  }, [isMotorista, profile, searchTerm, selectedVehicleFilter, selectedDriverFilter, selectedStatusFilter]);
+
+  const filteredDeliveries = (Array.isArray(deliveries) ? deliveries : []).filter(matchesDeliveryFilters);
+  const filteredCollections = (Array.isArray(collections) ? collections : []).filter(matchesCollectionFilters);
+  const filteredHistoricalDeliveries = (Array.isArray(historicalDeliveries) ? historicalDeliveries : []).filter(matchesDeliveryFilters);
+  const filteredHistoricalCollections = (Array.isArray(historicalCollections) ? historicalCollections : []).filter(matchesCollectionFilters);
 
   return (
     <LogisticsContext.Provider
@@ -769,6 +823,14 @@ export function LogisticsProvider({ children }) {
         collections,
         filteredDeliveries,
         filteredCollections,
+        historicalDeliveries,
+        historicalCollections,
+        filteredHistoricalDeliveries,
+        filteredHistoricalCollections,
+        historicalLoading,
+        historicalLoaded,
+        historicalError,
+        ensureHistoricalArchiveLoaded,
         drivers,
         vehicles,
         materials,

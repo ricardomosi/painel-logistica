@@ -59,6 +59,7 @@ export default function CollectionModal({ weekNav = null } = {}) {
   } = useLogistics();
 
   const isEditing = !!selectedCollection?.id;
+  const isHistoricalReadOnly = Boolean(selectedCollection?.isHistorical);
   const [mapPickerOpen, setMapPickerOpen] = useState(false);
   const [resolvingLink, setResolvingLink] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -147,7 +148,7 @@ export default function CollectionModal({ weekNav = null } = {}) {
 
   // Hands-free automatic conversion when pasting or opening an address with shortened Google Maps links
   useEffect(() => {
-    if (!collectionModalOpen || isMotorista) return undefined;
+    if (!collectionModalOpen || isMotorista || selectedCollection?.isHistorical) return undefined;
     const shortUrl = extractFirstShortMapsUrl(formData.endereco);
     if (!shortUrl || attemptedAutoUrlsRef.current.has(shortUrl)) return undefined;
 
@@ -256,7 +257,7 @@ export default function CollectionModal({ weekNav = null } = {}) {
   };
 
   const handleDelete = () => {
-    if (!selectedCollection?.id) return;
+    if (!selectedCollection?.id || isHistoricalReadOnly) return;
     showConfirm({
       title: 'Excluir',
       message: 'Tem certeza que deseja excluir esta coleta permanentemente?',
@@ -271,6 +272,7 @@ export default function CollectionModal({ weekNav = null } = {}) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isHistoricalReadOnly) return;
     if (!formData.fornecedor || !formData.fornecedor.trim()) {
       showAlert({ title: 'Campo obrigatório', message: 'O nome do fornecedor/cliente é obrigatório.' });
       return;
@@ -353,11 +355,17 @@ export default function CollectionModal({ weekNav = null } = {}) {
               <span className="material-symbols-outlined text-emerald-600">
                 {isEditing ? 'edit_note' : 'add_box'}
               </span>
-              <span>{isEditing ? 'Editar Coleta / Atualização' : 'Nova Coleta / Atualização'}</span>
+              <span>
+                {isHistoricalReadOnly
+                  ? 'Consulta Coleta Histórica'
+                  : isEditing
+                    ? 'Editar Coleta / Atualização'
+                    : 'Nova Coleta / Atualização'}
+              </span>
             </h3>
 
             <div className="flex items-center gap-2">
-              {!isMotorista && (
+              {!isMotorista && !isHistoricalReadOnly && (
                 <button
                   type="button"
                   onClick={() => setFormData(prev => ({ ...prev, urgente: !prev.urgente }))}
@@ -395,6 +403,11 @@ export default function CollectionModal({ weekNav = null } = {}) {
             }}
             className="p-5 sm:p-6 font-inter space-y-4"
           >
+            {isHistoricalReadOnly && (
+              <div className="px-3.5 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+                Registro histórico pré-Setembro/2026 (planilha Google Sheets) — aberto em modo somente consulta.
+              </div>
+            )}
             {/* Fornecedor / Logística */}
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -646,7 +659,7 @@ export default function CollectionModal({ weekNav = null } = {}) {
             {/* Bottom Actions */}
             <div className="pt-4 mt-4 flex flex-col sm:flex-row justify-between gap-3 border-t border-slate-100">
               <div className="flex gap-2 w-full sm:w-auto order-last sm:order-first">
-                {isEditing && !isMotorista && (
+                {isEditing && !isMotorista && !isHistoricalReadOnly && (
                   <button 
                     type="button" 
                     onClick={handleDelete}
@@ -657,7 +670,7 @@ export default function CollectionModal({ weekNav = null } = {}) {
                   </button>
                 )}
 
-                {isEditing && (
+                {isEditing && !isHistoricalReadOnly && (
                   <button 
                     type="button" 
                     onClick={toggleConcluir}
@@ -681,19 +694,21 @@ export default function CollectionModal({ weekNav = null } = {}) {
                   onClick={() => setCollectionModalOpen(false)} 
                   className="flex-1 sm:flex-none px-4 py-2 text-xs font-semibold text-slate-600 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors shadow-xs cursor-pointer"
                 >
-                  Cancelar
+                  {isHistoricalReadOnly ? 'Fechar' : 'Cancelar'}
                 </button>
                 
-                <button 
-                  type="submit" 
-                  disabled={saving}
-                  className="flex-1 sm:flex-none px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-xl transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-base">
-                    {saving ? 'hourglass_top' : 'save'}
-                  </span>
-                  <span>{saving ? 'Salvando...' : 'Salvar Coleta'}</span>
-                </button>
+                {!isHistoricalReadOnly && (
+                  <button 
+                    type="submit" 
+                    disabled={saving}
+                    className="flex-1 sm:flex-none px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-xl transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-base">
+                      {saving ? 'hourglass_top' : 'save'}
+                    </span>
+                    <span>{saving ? 'Salvando...' : 'Salvar Coleta'}</span>
+                  </button>
+                )}
               </div>
             </div>
 

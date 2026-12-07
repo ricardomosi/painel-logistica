@@ -96,6 +96,7 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
   } = useLogistics();
 
   const isColeta = type === 'coleta';
+  const isHistorical = Boolean(item.isHistorical);
   const isCompleted = item.status === 'concluido';
   const isUrgent = !!item.urgente;
   const isAtualizacoes = (item.coluna || '').includes('atualizacoes');
@@ -119,6 +120,7 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
 
   const handleToggleUrgent = (e) => {
     e.stopPropagation();
+    if (isHistorical) return;
     if (isColeta) {
       toggleCollectionUrgent(item.id, isUrgent);
     } else {
@@ -185,8 +187,8 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
 
   return (
     <div
-      draggable={!isMotorista}
-      onDragStart={(e) => onDragStart && onDragStart(e, item.id)}
+      draggable={!isMotorista && !isHistorical}
+      onDragStart={(e) => !isHistorical && onDragStart && onDragStart(e, item.id)}
       onClick={handleClick}
       className={`w-full relative cursor-pointer rounded-[4px] p-2 border ${borderColor} ${baseBg} active:scale-[0.99] ${opacityClass} font-inter transition-shadow`}
     >
@@ -228,10 +230,16 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
                       <span>Agend. {scheduledDateLabel}</span>
                     </span>
                   )}
+
+                  {isHistorical && (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[3px] bg-amber-50 border border-amber-300 text-amber-800 text-[8.5px] font-bold shrink-0">
+                      <span>Histórico</span>
+                    </span>
+                  )}
                 </div>
                 
                 <div className="flex items-center gap-1 shrink-0">
-                  {!isMotorista && !isCompleted && (
+                  {!isMotorista && !isCompleted && !isHistorical && (
                     <button
                       type="button"
                       onClick={handleToggleUrgent}
@@ -360,10 +368,16 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
                       <span>Agend. {scheduledDateLabel}</span>
                     </span>
                   )}
+
+                  {isHistorical && (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[3px] bg-amber-50 border border-amber-300 text-amber-800 text-[8.5px] font-bold shrink-0">
+                      <span>Histórico</span>
+                    </span>
+                  )}
                 </div>
                 
                 <div className="flex items-center gap-1 shrink-0">
-                  {!isMotorista && !isCompleted && (
+                  {!isMotorista && !isCompleted && !isHistorical && (
                     <button
                       type="button"
                       onClick={handleToggleUrgent}

@@ -188,6 +188,7 @@ export default function DeliveryModal({ weekNav = null } = {}) {
   const [targetItemIndexForNewMaterial, setTargetItemIndexForNewMaterial] = useState(null);
   
   const isEditing = !!selectedDelivery?.id;
+  const isHistoricalReadOnly = Boolean(selectedDelivery?.isHistorical);
 
   const [formData, setFormData] = useState({
     cliente: '',
@@ -267,28 +268,36 @@ export default function DeliveryModal({ weekNav = null } = {}) {
         como_foi_entrega: selectedDelivery.como_foi_entrega || '',
       });
 
-      // Fetch existing romaneio items for this delivery
-      async function fetchRomaneio() {
-        try {
-          setLoadingRomaneio(true);
-          const romData = await romaneioService.getByDeliveryId(selectedDelivery.id);
-          if (romData) {
-            setRomaneioNumero(romData.numero_romaneio);
-            setRomaneioObs(romData.observacoes || '');
-            setRomaneioItens(romData.itens || []);
-          } else {
-            setRomaneioNumero(selectedDelivery.id);
-            setRomaneioObs('');
+      // Skip Supabase romaneio lookup for pre-v2 Google Sheets historical records
+      if (selectedDelivery.isHistorical) {
+        setRomaneioNumero(selectedDelivery.legacy_id || selectedDelivery.id);
+        setRomaneioObs('');
+        setRomaneioItens([]);
+        setLoadingRomaneio(false);
+      } else {
+        // Fetch existing romaneio items for this delivery
+        async function fetchRomaneio() {
+          try {
+            setLoadingRomaneio(true);
+            const romData = await romaneioService.getByDeliveryId(selectedDelivery.id);
+            if (romData) {
+              setRomaneioNumero(romData.numero_romaneio);
+              setRomaneioObs(romData.observacoes || '');
+              setRomaneioItens(romData.itens || []);
+            } else {
+              setRomaneioNumero(selectedDelivery.id);
+              setRomaneioObs('');
+              setRomaneioItens([]);
+            }
+          } catch (err) {
+            console.warn('Erro ao carregar romaneio da entrega:', err);
             setRomaneioItens([]);
+          } finally {
+            setLoadingRomaneio(false);
           }
-        } catch (err) {
-          console.warn('Erro ao carregar romaneio da entrega:', err);
-          setRomaneioItens([]);
-        } finally {
-          setLoadingRomaneio(false);
         }
+        fetchRomaneio();
       }
-      fetchRomaneio();
 
     } else {
       // Clean form for new delivery
@@ -328,7 +337,7 @@ export default function DeliveryModal({ weekNav = null } = {}) {
 
   // Hands-free automatic conversion when pasting or opening an address with shortened Google Maps links
   useEffect(() => {
-    if (!deliveryModalOpen || isMotorista) return undefined;
+    if (!deliveryModalOpen || isMotorista || selectedDelivery?.isHistorical) return undefined;
     const shortUrl = extractFirstShortMapsUrl(formData.endereco);
     if (!shortUrl || attemptedAutoUrlsRef.current.has(shortUrl)) return undefined;
 
@@ -665,6 +674,7 @@ export default function DeliveryModal({ weekNav = null } = {}) {
   };
 
   const toggleConcluir = () => {
+    if (isHistoricalReadOnly) return;
     if (formData.status === 'concluido') {
       setFormData(prev => ({
         ...prev,
@@ -744,6 +754,7 @@ export default function DeliveryModal({ weekNav = null } = {}) {
   };
 
   const handleDelete = () => {
+    if (isHistoricalReadOnly) return;
     showConfirm({
       title: 'Excluir Entrega',
       message: `Tem certeza que deseja excluir a entrega de ${formData.cliente || 'Sem cliente'}?`,
@@ -761,6 +772,7 @@ export default function DeliveryModal({ weekNav = null } = {}) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isHistoricalReadOnly) return;
 
     // 1. Validação de Cliente
     if (!formData.cliente || !formData.cliente.trim()) {
@@ -932,8 +944,17 @@ export default function DeliveryModal({ weekNav = null } = {}) {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                 <h3 className="text-sm sm:text-base md:text-lg font-bold text-slate-900 tracking-tight truncate">
-                  {isEditing ? `Entrega #${String(selectedDelivery.id).padStart(4, '0')} - ${formData.cliente}` : 'Nova Entrega com Romaneio'}
+                  {isHistoricalReadOnly
+                    ? `Entrega Histórica #${selectedDelivery.legacy_id || selectedDelivery.id} - ${formData.cliente}`
+                    : isEditing
+                      ? `Entrega #${String(selectedDelivery.id).padStart(4, '0')} - ${formData.cliente}`
+                      : 'Nova Entrega com Romaneio'}
                 </h3>
+                {isHistoricalReadOnly && (
+                  <span className="px-2 py-0.5 rounded-[3px] text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
+                    Arquivo Histórico (Somente Consulta)
+                  </span>
+                )}
                 {isConcluido && (
                   <span className="px-2 py-0.5 rounded-[3px] text-[11px] font-bold bg-green-100 text-green-800 border border-green-200 flex items-center gap-1 shrink-0">
                     <Check className="w-3 h-3" /> Concluída
@@ -948,7 +969,7 @@ export default function DeliveryModal({ weekNav = null } = {}) {
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {!isMotorista && (
+              {!isMotorista && !isHistoricalReadOnly && (
                 <button
                   type="button"
                   onClick={() => setFormData(prev => ({ ...prev, urgente: !prev.urgente }))}
@@ -1067,6 +1088,11 @@ export default function DeliveryModal({ weekNav = null } = {}) {
             }}
             className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 custom-scrollbar"
           >
+            {isHistoricalReadOnly && (
+              <div className="px-3.5 py-2.5 rounded-[4px] bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+                Registro histórico pré-Setembro/2026 (planilha Google Sheets) — aberto em modo somente consulta.
+              </div>
+            )}
             
             {/* ======================================================== */}
             {/* TAB 1: DADOS GERAIS DA ENTREGA (3 Organized Cards)       */}
@@ -1960,7 +1986,7 @@ export default function DeliveryModal({ weekNav = null } = {}) {
                   <Download className="w-3.5 h-3.5" />
                 </button>
 
-                {isEditing && !isMotorista && (
+                {isEditing && !isMotorista && !isHistoricalReadOnly && (
                   <button 
                     type="button" 
                     onClick={handleDelete}
@@ -1974,7 +2000,7 @@ export default function DeliveryModal({ weekNav = null } = {}) {
 
               {/* Right Actions: Concluir, Cancelar & Salvar */}
               <div className="flex items-center gap-2 justify-end w-full sm:w-auto">
-                {isEditing && (
+                {isEditing && !isHistoricalReadOnly && (
                   <button 
                     type="button" 
                     onClick={toggleConcluir}
@@ -1994,17 +2020,19 @@ export default function DeliveryModal({ weekNav = null } = {}) {
                   onClick={() => setDeliveryModalOpen(false)} 
                   className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors shadow-2xs cursor-pointer"
                 >
-                  Cancelar
+                  {isHistoricalReadOnly ? 'Fechar' : 'Cancelar'}
                 </button>
                 
-                <button 
-                  type="submit" 
-                  disabled={saving}
-                  className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-all shadow-xs flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-50 cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{saving ? 'Salvando...' : 'Salvar Entrega'}</span>
-                </button>
+                {!isHistoricalReadOnly && (
+                  <button 
+                    type="submit" 
+                    disabled={saving}
+                    className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-all shadow-xs flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{saving ? 'Salvando...' : 'Salvar Entrega'}</span>
+                  </button>
+                )}
               </div>
 
             </div>

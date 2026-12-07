@@ -22,6 +22,10 @@ import {
   extractCardCreatedDisplay,
   groupItemsByWeekColumns,
 } from '../src/lib/kanbanWeekUtils.js';
+import {
+  normalizeLegacyArchiveRows,
+  mergeHistoricalAndLiveRecords,
+} from '../src/lib/legacyDeliveries.js';
 
 test('mapsLinkResolverCore: validates allowed Google Maps domains and extracts exact !3d/!4d + DMS coordinates', () => {
   assert.equal(isAllowedMapsHost('https://maps.app.goo.gl/z1pJHdj7ZtYU5QWP6'), true);
@@ -186,5 +190,69 @@ test('kanbanWeekUtils: keeps immutable creation date and time fixed even when mo
   });
   assert.equal(noCreatedAtDisplay.dateLabel, '18/11');
   assert.equal(noCreatedAtDisplay.timeLabel, '08:05');
+});
+
+test('legacyDeliveries + kanbanWeekUtils: normalizes both pre-Sept deliveries and coletas with clean weekday columns', () => {
+  const sampleSheets = [
+    {
+      id: '1773151470255',
+      boardType: 'entrega',
+      dataRegistro: '10/03/2026', // Tuesday
+      horaRegistro: '11:04',
+      cliente: 'MAGNO KELLES DE ARAUJO',
+      status: 'concluido',
+      dataConclusao: '10/03/2026',
+      coluna: '',
+    },
+    {
+      id: '1785930000001',
+      boardType: 'coleta',
+      dataRegistro: '04/08/2026', // Tuesday
+      horaRegistro: '09:15',
+      fornecedor: 'SUCATA OESTE - ROLL ON',
+      tipo: 'Busca',
+      status: 'pendente',
+      coluna: 'terca|1785812400000',
+    },
+    {
+      id: '1788864185992',
+      boardType: 'coleta',
+      dataRegistro: '08/09/2026', // Post-cutover -> ignored to prevent duplicate with Supabase
+      fornecedor: 'NELLY',
+      status: 'pendente',
+      coluna: 'terca|1788750000000',
+    },
+  ];
+
+  const { deliveries, collections } = normalizeLegacyArchiveRows(sampleSheets);
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].id, 'legacy-1773151470255');
+  assert.equal(deliveries[0].coluna, 'terca');
+  assert.equal(deliveries[0].isHistorical, true);
+
+  assert.equal(collections.length, 1);
+  assert.equal(collections[0].id, 'legacy-col-1785930000001');
+  assert.equal(collections[0].coluna_kanban, 'terca');
+  assert.equal(collections[0].fornecedor, 'SUCATA OESTE - ROLL ON');
+  assert.equal(collections[0].isHistorical, true);
+
+  // Verify March & August weeks populate properly inside Kanban past-week view
+  const marchGrouped = groupItemsByWeekColumns({
+    items: mergeHistoricalAndLiveRecords([], deliveries),
+    type: 'entrega',
+    weekStart: parseBoardDate('2026-03-09'),
+    weekEnd: parseBoardDate('2026-03-14'),
+    referenceToday: parseBoardDate('2026-12-07'),
+  });
+  assert.deepEqual(marchGrouped.terca.map((d) => d.id), ['legacy-1773151470255']);
+
+  const augGrouped = groupItemsByWeekColumns({
+    items: mergeHistoricalAndLiveRecords([], collections),
+    type: 'coleta',
+    weekStart: parseBoardDate('2026-08-03'),
+    weekEnd: parseBoardDate('2026-08-08'),
+    referenceToday: parseBoardDate('2026-12-07'),
+  });
+  assert.deepEqual(augGrouped.terca.map((c) => c.id), ['legacy-col-1785930000001']);
 });
 

@@ -3,13 +3,23 @@ import KanbanColumn from './KanbanColumn';
 import MobileWeekNav from './MobileWeekNav';
 import { useLogistics } from '../../contexts/LogisticsContext';
 import { buildScheduledColumnValue, groupItemsByWeekColumns } from '../../lib/kanbanWeekUtils';
+import { mergeHistoricalAndLiveRecords } from '../../lib/legacyDeliveries';
 import { extractFirstShortMapsUrl, loadShortMapsCache } from '../../lib/locationUtils';
 import { resolveShortMapsUrlsBatch } from '../../services/mapsLinkService';
+
+// Pre-Supabase v2 cutover week boundary (2026-09-07..2026-09-12 week starts 2026-09-07)
+const PRE_CUTOVER_KANBAN_THRESHOLD_MS = new Date(2026, 8, 13, 23, 59, 59, 999).getTime();
 
 export default function KanbanBoard({ weekNav, type = 'entrega' }) {
   const { 
     filteredDeliveries, 
-    filteredCollections, 
+    filteredCollections,
+    filteredHistoricalDeliveries,
+    filteredHistoricalCollections,
+    historicalLoading,
+    historicalLoaded,
+    historicalError,
+    ensureHistoricalArchiveLoaded,
     moveDeliveryColumn, 
     moveCollectionColumn, 
     loading 
@@ -20,8 +30,26 @@ export default function KanbanBoard({ weekNav, type = 'entrega' }) {
   const [shortMapsCache, setShortMapsCache] = useState(() => loadShortMapsCache());
   const attemptedShortUrlsRef = useRef(new Set());
 
-  const rawItems = type === 'entrega' ? filteredDeliveries : filteredCollections;
-  const items = Array.isArray(rawItems) ? rawItems.filter(Boolean) : [];
+  const isPreCutoverPastWeek = Boolean(
+    weekRelation === 'past' &&
+    weekStart instanceof Date &&
+    weekStart.getTime() <= PRE_CUTOVER_KANBAN_THRESHOLD_MS
+  );
+
+  // Lazy-load the legacy Google Sheets archive (10/03-07/09/2026) when inspecting historical weeks
+  useEffect(() => {
+    if (isPreCutoverPastWeek && !historicalLoaded && !historicalLoading) {
+      ensureHistoricalArchiveLoaded();
+    }
+  }, [isPreCutoverPastWeek, historicalLoaded, historicalLoading, ensureHistoricalArchiveLoaded]);
+
+  const liveItems = type === 'entrega' ? filteredDeliveries : filteredCollections;
+  const historicalItems = type === 'entrega' ? filteredHistoricalDeliveries : filteredHistoricalCollections;
+  const items = useMemo(() => {
+    const cleanLive = Array.isArray(liveItems) ? liveItems.filter(Boolean) : [];
+    if (!isPreCutoverPastWeek) return cleanLive;
+    return mergeHistoricalAndLiveRecords(cleanLive, historicalItems);
+  }, [liveItems, historicalItems, isPreCutoverPastWeek]);
 
   // Compute items per column using unified past / current / future week grouping rules
   const itemsByColumn = useMemo(() => {
@@ -70,7 +98,9 @@ export default function KanbanBoard({ weekNav, type = 'entrega' }) {
   }, [itemsByColumn]);
 
   const handleDropItem = (itemId, targetColumnKey) => {
+    if (String(itemId).startsWith('legacy-')) return;
     const id = Number(itemId);
+    if (!Number.isFinite(id) || isNaN(id)) return;
     const targetCol = columns.find(c => c.key === targetColumnKey);
     const targetDateStr = targetCol?.fullDateStr || null;
     const nextColumnVal = targetDateStr
@@ -117,7 +147,13 @@ export default function KanbanBoard({ weekNav, type = 'entrega' }) {
             </span>
             <span className="truncate">
               {weekRelation === 'past'
-                ? `Histórico da semana passada (${formattedWeekRange}) — exibindo ${type === 'coleta' ? 'coletas' : 'entregas'} registradas nesta semana.`
+                ? isPreCutoverPastWeek
+                  ? historicalLoading
+                    ? `Carregando arquivo histórico de ${formattedWeekRange} (Google Sheets)...`
+                    : historicalError
+                      ? `Falha ao carregar histórico pré-Set/26: ${historicalError}`
+                      : `Arquivo histórico (${formattedWeekRange}) — exibindo ${type === 'coleta' ? 'coletas' : 'entregas'} de Mar–Set/26 em modo consulta.`
+                  : `Histórico da semana passada (${formattedWeekRange}) — exibindo ${type === 'coleta' ? 'coletas' : 'entregas'} registradas nesta semana.`
                 : `Planejamento futuro (${formattedWeekRange}) — exibindo agendamentos marcados para esta semana.`}
             </span>
           </div>
