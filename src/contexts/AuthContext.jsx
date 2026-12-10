@@ -45,7 +45,16 @@ export function AuthProvider({ children }) {
       const { data, error } = await query.maybeSingle();
 
       if (data) {
-        setProfile(data);
+        setProfile((prev) =>
+          prev &&
+          prev.id === data.id &&
+          prev.nome === data.nome &&
+          prev.email === data.email &&
+          prev.role === data.role &&
+          prev.motorista_id === data.motorista_id
+            ? prev
+            : data
+        );
         return data;
       }
 
@@ -56,7 +65,15 @@ export function AuthProvider({ children }) {
           email: normalizedEmail,
           ...KNOWN_PROFILES_FALLBACK[normalizedEmail],
         };
-        setProfile(fallback);
+        setProfile((prev) =>
+          prev &&
+          prev.id === fallback.id &&
+          prev.nome === fallback.nome &&
+          prev.email === fallback.email &&
+          prev.role === fallback.role
+            ? prev
+            : fallback
+        );
         return fallback;
       }
 
@@ -67,7 +84,14 @@ export function AuthProvider({ children }) {
         role: 'admin',
         motorista_id: null,
       };
-      setProfile(defaultProfile);
+      setProfile((prev) =>
+        prev &&
+        prev.id === defaultProfile.id &&
+        prev.email === defaultProfile.email &&
+        prev.role === defaultProfile.role
+          ? prev
+          : defaultProfile
+      );
       return defaultProfile;
     } catch (err) {
       console.warn('Profile resolution warning:', err);
@@ -131,10 +155,19 @@ export function AuthProvider({ children }) {
 
     initAuth();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (session?.user) {
-        setUser(session.user);
-        await fetchProfile(session.user.id, session.user.email);
+        let userChanged = false;
+        setUser((prev) => {
+          if (prev && prev.id === session.user.id && prev.email === session.user.email) {
+            return prev;
+          }
+          userChanged = true;
+          return session.user;
+        });
+        if (userChanged || event === 'USER_UPDATED') {
+          await fetchProfile(session.user.id, session.user.email);
+        }
       }
     });
 

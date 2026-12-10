@@ -102,6 +102,7 @@ function DeltaBadge({ current, previous, inverse = false }) {
 const CHART_OPTIONS = {
   responsive: true,
   maintainAspectRatio: false,
+  animation: false,
   interaction: { mode: 'index', intersect: false },
   plugins: {
     legend: {
@@ -159,8 +160,11 @@ export default function DashboardView() {
   const [romaneioItemsMap, setRomaneioItemsMap] = useState(() => new Map());
   const [historicalDeliveries, setHistoricalDeliveries] = useState([]);
   const [shortMapsCache, setShortMapsCache] = useState(() => loadShortMapsCache());
+  const shortMapsCacheRef = useRef(shortMapsCache);
+  shortMapsCacheRef.current = shortMapsCache;
   const [isResolvingShortLinks, setIsResolvingShortLinks] = useState(false);
   const attemptedShortUrlsRef = useRef(new Set());
+  const shortResolveInFlightRef = useRef(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [chartGranularity, setChartGranularity] = useState('monthly'); // 'monthly' | 'daily'
@@ -252,12 +256,14 @@ export default function DashboardView() {
     [deliveries, historicalDeliveries]
   );
 
-  // Background batch expansion for shortened maps.app.goo.gl links so old & new points resolve accurately
+  // Background batch expansion for shortened maps.app.goo.gl links (single clean pass, no cascading flicker)
   useEffect(() => {
+    if (shortResolveInFlightRef.current) return undefined;
+    const currentCache = shortMapsCacheRef.current || {};
     const unresolvedUrls = [];
     for (const d of allDeliveries || []) {
       const shortUrl = extractFirstShortMapsUrl(d?.endereco);
-      if (shortUrl && !shortMapsCache?.[shortUrl]?.ok && !attemptedShortUrlsRef.current.has(shortUrl)) {
+      if (shortUrl && !currentCache[shortUrl]?.ok && !attemptedShortUrlsRef.current.has(shortUrl)) {
         unresolvedUrls.push(shortUrl);
       }
     }
@@ -266,6 +272,7 @@ export default function DashboardView() {
     if (batch.length === 0) return undefined;
 
     let cancelled = false;
+    shortResolveInFlightRef.current = true;
     batch.forEach((u) => attemptedShortUrlsRef.current.add(u));
     setIsResolvingShortLinks(true);
 
@@ -279,13 +286,14 @@ export default function DashboardView() {
         }
       })
       .finally(() => {
+        shortResolveInFlightRef.current = false;
         if (!cancelled) setIsResolvingShortLinks(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [allDeliveries, shortMapsCache]);
+  }, [allDeliveries]);
 
   const allHistoryBounds = useMemo(() => {
     const now = new Date();

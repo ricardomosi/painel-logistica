@@ -102,6 +102,7 @@ function ModeSwitch({ mode, onChange, testIdPrefix }) {
 const DARK_CHART_COMMON = {
   responsive: true,
   maintainAspectRatio: false,
+  animation: false,
   plugins: {
     legend: {
       labels: {

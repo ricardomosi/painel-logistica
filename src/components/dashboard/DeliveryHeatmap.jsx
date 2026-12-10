@@ -66,8 +66,10 @@ export default function DeliveryHeatmap({
   const overlaysRef = useRef([]);
   const infoWindowRef = useRef(null);
   const attemptedGeocodeKeysRef = useRef(new Set());
+  const geocodeInFlightRef = useRef(false);
   const selectedLocKeyRef = useRef(null);
   const prevSelectedLocKeyRef = useRef(null);
+  const lastFocusedPopupSigRef = useRef('');
   const hasInitialFitRef = useRef(false);
   const mappablePointsRef = useRef([]);
 
@@ -243,9 +245,9 @@ export default function DeliveryHeatmap({
     };
   }, [mappablePoints, resolvedLocations, mapStats]);
 
-  // Background throttled strict RN/CE Places + Geocoding queue for unresolved textual addresses
+  // Background throttled strict RN/CE Places + Geocoding queue (single non-flickering pass)
   useEffect(() => {
-    if (!googleMapsReady || typeof window === 'undefined') {
+    if (!googleMapsReady || typeof window === 'undefined' || geocodeInFlightRef.current) {
       return undefined;
     }
 
@@ -259,11 +261,13 @@ export default function DeliveryHeatmap({
           loc.geocodeQuery &&
           !attemptedGeocodeKeysRef.current.has(loc.key)
       )
-      .slice(0, 10);
+      .slice(0, 18);
 
     if (candidates.length === 0) return undefined;
 
     let cancelled = false;
+    geocodeInFlightRef.current = true;
+    candidates.forEach((c) => attemptedGeocodeKeysRef.current.add(c.key));
 
     async function runGeocodeQueue() {
       setGeocodingPending(true);
@@ -272,7 +276,6 @@ export default function DeliveryHeatmap({
 
       for (const candidate of candidates) {
         if (cancelled) break;
-        attemptedGeocodeKeysRef.current.add(candidate.key);
         if (nextCache[candidate.key]) continue;
 
         try {
@@ -292,9 +295,10 @@ export default function DeliveryHeatmap({
           // Ignore single geocode failure
         }
 
-        await new Promise((r) => setTimeout(r, 180));
+        await new Promise((r) => setTimeout(r, 150));
       }
 
+      geocodeInFlightRef.current = false;
       if (!cancelled) {
         if (updated) {
           saveGeocodeCache(nextCache);
@@ -307,6 +311,7 @@ export default function DeliveryHeatmap({
     runGeocodeQueue();
     return () => {
       cancelled = true;
+      geocodeInFlightRef.current = false;
     };
   }, [googleMapsReady, resolvedLocations]);
 
@@ -656,6 +661,12 @@ export default function DeliveryHeatmap({
 
     if (activeItem) {
       const { loc, marker } = activeItem;
+      const focusSig = `${loc.key}|${loc.coords.lat.toFixed(5)},${loc.coords.lng.toFixed(5)}|${loc.isPinLocked ? 1 : 0}|${loc.entregas}`;
+      if (lastFocusedPopupSigRef.current === focusSig) {
+        return;
+      }
+      lastFocusedPopupSigRef.current = focusSig;
+
       if ((map.getZoom() || 10) < 13.5) {
         if (typeof map.moveCamera === 'function') {
           map.moveCamera({ center: loc.coords, zoom: 14 });
@@ -700,6 +711,7 @@ export default function DeliveryHeatmap({
         infoWindowRef.current.open({ map, anchor: marker, shouldFocus: false });
       }
     } else if (!selectedLocKey && wasLocked) {
+      lastFocusedPopupSigRef.current = '';
       if (infoWindowRef.current) infoWindowRef.current.close();
       fitMapToOverview();
     }
@@ -895,29 +907,7 @@ export default function DeliveryHeatmap({
                 Mapa de Concentração de Entregas (Mossoró/RN & Região)
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
-              {isResolvingShortLinks && (
-                <span className="px-2 py-0.5 rounded-[4px] bg-amber-500/20 border border-amber-400/40 text-amber-300">
-                  Expandindo links...
-                </span>
-              )}
-              {geocodingPending && (
-                <span className="px-2 py-0.5 rounded-[4px] bg-[#0081A7]/25 border border-[#0081A7]/40 text-[#00D4FF]">
-                  Validando Places RN...
-                </span>
-              )}
-              {isMapLocked && (
-                <button
-                  id="btn-unlock-map-focus"
-                  type="button"
-                  onClick={() => setSelectedLocKey(null)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#00D4FF]/20 hover:bg-[#00D4FF]/30 border border-[#00D4FF]/50 text-[#00D4FF] transition-colors cursor-pointer"
-                  title="Destravar zoom e voltar à visão geral de todos os polos"
-                >
-                  <Unlock size={11} />
-                  <span>Ver Todos / Destravar</span>
-                </button>
-              )}
+            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider shrink-0">
               {googleMapsReady && (
                 <div className="inline-flex items-center bg-[#020D1A] border border-white/15 rounded-[4px] p-0.5">
                   <button
@@ -946,13 +936,39 @@ export default function DeliveryHeatmap({
                   </button>
                 </div>
               )}
-              <span className="px-2 py-0.5 rounded-[4px] bg-white/5 border border-white/10 text-slate-300">
+              <span className="hidden sm:inline-flex px-2 py-0.5 rounded-[4px] bg-white/5 border border-white/10 text-slate-300">
                 {googleMapsReady ? 'Google Places RN' : 'Radar Blueprint'}
               </span>
             </div>
           </div>
 
           <div className={`relative w-full ${heightClass}`}>
+            {(isResolvingShortLinks || geocodingPending || isMapLocked) && (
+              <div className="absolute top-2 left-2 right-12 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
+                {isMapLocked && (
+                  <button
+                    id="btn-unlock-map-focus"
+                    type="button"
+                    onClick={() => setSelectedLocKey(null)}
+                    className="pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-[4px] bg-[#020D1A]/95 hover:bg-[#0081A7] border border-[#00D4FF]/60 text-[10px] font-bold uppercase tracking-wider text-[#00D4FF] hover:text-white shadow-lg transition-colors cursor-pointer"
+                    title="Destravar zoom e voltar à visão geral de todos os polos"
+                  >
+                    <Unlock size={11} />
+                    <span>Ver Todos / Destravar</span>
+                  </button>
+                )}
+                {isResolvingShortLinks && (
+                  <span className="px-2 py-0.5 rounded-[4px] bg-[#020D1A]/90 border border-amber-400/40 text-[10px] font-bold uppercase tracking-wider text-amber-300 shadow">
+                    Expandindo links...
+                  </span>
+                )}
+                {geocodingPending && (
+                  <span className="px-2 py-0.5 rounded-[4px] bg-[#020D1A]/90 border border-[#0081A7]/50 text-[10px] font-bold uppercase tracking-wider text-[#00D4FF] shadow">
+                    Validando Places RN...
+                  </span>
+                )}
+              </div>
+            )}
             {googleMapsReady ? (
               <div ref={mapContainerRef} className="w-full h-full" />
             ) : (

@@ -10,6 +10,30 @@ import { notificationService } from '../lib/notificationService';
 
 const LogisticsContext = createContext(null);
 
+function buildRowsFingerprint(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return '0';
+  return `${rows.length}|` + rows
+    .map((r) =>
+      [
+        r.id,
+        r.updated_at || '',
+        r.status || '',
+        r.coluna || r.coluna_kanban || '',
+        r.endereco || '',
+        r.cliente || r.fornecedor || '',
+        r.placa || '',
+        r.vendedor || r.responsavel || '',
+        r.data_registro || '',
+        r.data_conclusao || '',
+        r.km_total ?? '',
+        r.valor_entrega ?? '',
+        r.frete ?? '',
+        r.urgente ? 1 : 0,
+      ].join('~')
+    )
+    .join(';');
+}
+
 export const isItemForMotorista = (item, profile) => {
   if (!item || !profile) return false;
 
@@ -109,6 +133,8 @@ export function LogisticsProvider({ children }) {
   // Refs for Tracking Previous Data & Realtime Sync State
   const previousDeliveriesMapRef = useRef(new Map());
   const previousCollectionsMapRef = useRef(new Map());
+  const deliveriesFingerprintRef = useRef('');
+  const collectionsFingerprintRef = useRef('');
   const isInitialLoadDoneRef = useRef(false);
   const syncInFlightRef = useRef(null);
   const syncPendingRef = useRef(false);
@@ -316,7 +342,11 @@ export function LogisticsProvider({ children }) {
         const newMap = new Map();
         freshDeliveries.forEach(d => newMap.set(d.id, d));
         previousDeliveriesMapRef.current = newMap;
-        setDeliveries(freshDeliveries);
+        const nextDelFp = buildRowsFingerprint(freshDeliveries);
+        if (nextDelFp !== deliveriesFingerprintRef.current) {
+          deliveriesFingerprintRef.current = nextDelFp;
+          setDeliveries(freshDeliveries);
+        }
       }
 
       if (Array.isArray(freshCollections)) {
@@ -370,7 +400,11 @@ export function LogisticsProvider({ children }) {
         const newColMap = new Map();
         freshCollections.forEach(c => newColMap.set(c.id, c));
         previousCollectionsMapRef.current = newColMap;
-        setCollections(freshCollections);
+        const nextColFp = buildRowsFingerprint(freshCollections);
+        if (nextColFp !== collectionsFingerprintRef.current) {
+          collectionsFingerprintRef.current = nextColFp;
+          setCollections(freshCollections);
+        }
       }
 
         isInitialLoadDoneRef.current = true;
@@ -398,9 +432,9 @@ export function LogisticsProvider({ children }) {
   }, [isMotorista, profile, playDriverAlert, playAlert, playSuccess, addToast]);
 
   // Initial Full Load Data
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const loadErrors = [];
       const [dels, cols, drvs, vehs, mats, sels, profs] = await Promise.all([
         deliveriesService.getAll().catch((err) => { loadErrors.push(err); return []; }),
@@ -429,8 +463,16 @@ export function LogisticsProvider({ children }) {
       isInitialLoadDoneRef.current = true;
       lastSyncAtRef.current = Date.now();
 
-      setDeliveries(dels);
-      setCollections(cols);
+      const nextDelFp = buildRowsFingerprint(dels);
+      if (!silent || nextDelFp !== deliveriesFingerprintRef.current) {
+        deliveriesFingerprintRef.current = nextDelFp;
+        setDeliveries(dels);
+      }
+      const nextColFp = buildRowsFingerprint(cols);
+      if (!silent || nextColFp !== collectionsFingerprintRef.current) {
+        collectionsFingerprintRef.current = nextColFp;
+        setCollections(cols);
+      }
       setDrivers(drvs);
       setVehicles(vehs);
       setMaterials(mats);
@@ -440,7 +482,7 @@ export function LogisticsProvider({ children }) {
       console.error('Error loading logistics data:', err);
       addToast('Erro ao carregar dados do servidor', 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [addToast]);
 
