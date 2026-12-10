@@ -4,6 +4,8 @@ import {
   normalizeDeliveryLocation,
   extractCoordinates,
   isShortMapsUrl,
+  isCoordInOperationalRegion,
+  haversineDistanceKm,
 } from '../src/lib/locationUtils.js';
 import {
   PRE_SUPABASE_CUTOVER_ISO,
@@ -420,5 +422,59 @@ test('reportAnalytics: attaches expenses, profit, average time, OTIF and deliver
   assert.equal(alto.entregas, 1);
   assert.equal(alto.deliveries[0].itemsCount, 2);
   assert.equal(alto.avgTimeH, 4);
+});
+
+test('locationUtils: verifies accurate RN industrial coordinates, rejects out-of-region GPS and preserves distinct exact pins', () => {
+  // 1. Verified industrial client coordinates (CLC South Mossoro & EBS North Distrito Industrial)
+  const clc = normalizeDeliveryLocation({ cliente: 'CLC', endereco: 'CLC' });
+  assert.equal(clc.key, 'clc');
+  assert.equal(clc.presetVerified, true);
+  assert.ok(haversineDistanceKm(clc.presetCoords, { lat: -5.240674, lng: -37.332147 }) < 0.1);
+
+  const ebs = normalizeDeliveryLocation({ cliente: 'EBS', endereco: 'EBS PERFURAÇÕES' });
+  assert.equal(ebs.key, 'ebs');
+  assert.equal(ebs.presetVerified, true);
+  assert.ok(haversineDistanceKm(ebs.presetCoords, { lat: -5.13272, lng: -37.343965 }) < 0.1);
+
+  // 2. Operational geofence rejects corrupted out-of-region coordinates (e.g. Upperville, VA, USA)
+  assert.equal(isCoordInOperationalRegion({ lat: -5.1916, lng: -37.3423 }), true);
+  assert.equal(isCoordInOperationalRegion({ lat: 39.026799, lng: -77.844326 }), false);
+
+  const corruptedUsa = normalizeDeliveryLocation({
+    cliente: 'SEGUNDA - WEMERSON MACIEL',
+    endereco: 'Archbold Lane, Upperville - VA (GPS: 39.026799, -77.844326) BARAUNAS',
+  });
+  assert.equal(corruptedUsa.key, 'barauna');
+  assert.equal(corruptedUsa.explicitCoords, null);
+  assert.equal(corruptedUsa.hasInvalidCoords, true);
+  assert.ok(isCoordInOperationalRegion(corruptedUsa.presetCoords));
+
+  // 3. Word-boundary URL stripping prevents short URL hashes containing "ebs" or "clc" from false matching
+  const shortUrlWithHash = normalizeDeliveryLocation({
+    cliente: 'Cliente Genérico',
+    endereco: 'https://maps.app.goo.gl/xYebs99clc12',
+  });
+  assert.equal(shortUrlWithHash.key, 'link-maps-curto');
+  assert.equal(shortUrlWithHash.isShortUrl, true);
+
+  // 4. Distinct exact GPS pins in the same city stay separate and never hijack the generic city center hub
+  const farmNorth = normalizeDeliveryLocation({
+    cliente: 'Fazenda Norte',
+    endereco: 'Zona Rural, Baraúna - RN (GPS: -4.966400, -37.595100)',
+  });
+  const farmSouth = normalizeDeliveryLocation({
+    cliente: 'Fazenda Sul',
+    endereco: 'Zona Rural, Baraúna - RN (GPS: -5.194100, -37.695800)',
+  });
+  const baraunaCenter = normalizeDeliveryLocation({
+    cliente: 'Loja Centro',
+    endereco: 'Baraúna - RN',
+  });
+  assert.notEqual(farmNorth.key, 'barauna');
+  assert.notEqual(farmSouth.key, 'barauna');
+  assert.notEqual(farmNorth.key, farmSouth.key);
+  assert.equal(baraunaCenter.key, 'barauna');
+  assert.deepEqual(farmNorth.explicitCoords, { lat: -4.9664, lng: -37.5951 });
+  assert.deepEqual(farmSouth.explicitCoords, { lat: -5.1941, lng: -37.6958 });
 });
 

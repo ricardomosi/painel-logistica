@@ -9,40 +9,410 @@ function extractCoordinatesFromUrl(url) {
   return null;
 }
 
-const GEOCODE_CACHE_KEY = 'jpatricio_geocode_cache_v1';
+const GEOCODE_CACHE_KEY = 'jpatricio_geocode_cache_v2';
 const SHORT_MAPS_CACHE_KEY = 'jpatricio_short_maps_cache_v1';
 
-// Known Mossoro/RN neighborhoods, districts, industrial hubs & regional cities
-// Used for fast canonical grouping and reliable fallback coordinates on the delivery map.
-const KNOWN_LOCATIONS = [
-  { key: 'nova-betania', label: 'Nova Betânia — Mossoró/RN', category: 'Bairro', lat: -5.1924, lng: -37.3612, patterns: ['nova betania', 'rj9g+68f'] },
-  { key: 'santa-julia', label: 'Santa Júlia — Mossoró/RN', category: 'Distrito Industrial', lat: -5.2116, lng: -37.3665, patterns: ['santa julia', 'dehuel vieira diniz', 'deuel vieira', 'industrial dehuel'] },
-  { key: 'alto-da-conceicao', label: 'Alto da Conceição — Mossoró/RN', category: 'Bairro', lat: -5.1972, lng: -37.3438, patterns: ['alto da conceicao', 'alberto maranhao'] },
-  { key: 'bom-jesus', label: 'Bom Jesus — Mossoró/RN', category: 'Bairro', lat: -5.1748, lng: -37.3358, patterns: ['bom jesus', 'josefa xavier'] },
-  { key: 'abolicao', label: 'Abolição — Mossoró/RN', category: 'Bairro', lat: -5.1823, lng: -37.3679, patterns: ['abolicao', 'abel coelho'] },
-  { key: 'centro-mossoro', label: 'Centro — Mossoró/RN', category: 'Bairro', lat: -5.1879, lng: -37.3442, patterns: ['centro, mossoro', 'centro - mossoro'] },
-  { key: 'passagem-de-pedras', label: 'Passagem de Pedras — Mossoró/RN', category: 'Zona Rural', lat: -5.1462, lng: -37.3921, patterns: ['passagem de pedra', 'passagem de pedras'] },
-  { key: 'piquiri', label: 'Salina Piquiri — Mossoró/RN', category: 'Salina / Polo', lat: -5.0674, lng: -37.2485, patterns: ['salina piquiri', 'piquiri'] },
-  { key: 'barauna', label: 'Baraúna — RN', category: 'Município', lat: -5.0806, lng: -37.6167, patterns: ['barauna', 'baraunas'] },
-  { key: 'assu', label: 'Assú — RN', category: 'Município', lat: -5.5772, lng: -36.9089, patterns: ['assu', 'acu -', 'frutilandia', 'madre cistina', 'madre cristina'] },
-  { key: 'tibau', label: 'Tibau — RN', category: 'Município', lat: -4.8397, lng: -37.2536, patterns: ['tibau', 'agricola famosa'] },
-  { key: 'areia-branca', label: 'Areia Branca — RN', category: 'Município', lat: -4.9564, lng: -37.1369, patterns: ['areia branca'] },
-  { key: 'grossos', label: 'Grossos — RN', category: 'Município', lat: -4.9794, lng: -37.1544, patterns: ['grossos'] },
-  { key: 'upanema', label: 'Upanema — RN', category: 'Município', lat: -5.6422, lng: -37.2578, patterns: ['upanema'] },
-  { key: 'apodi', label: 'Apodi — RN', category: 'Município', lat: -5.6642, lng: -37.7989, patterns: ['apodi'] },
-  { key: 'serra-do-mel', label: 'Serra do Mel — RN', category: 'Município', lat: -5.1714, lng: -37.0281, patterns: ['serra do mel'] },
-  { key: 'dix-sept', label: 'Gov. Dix-Sept Rosado — RN', category: 'Município', lat: -5.4586, lng: -37.5208, patterns: ['dix-sept', 'dix sept'] },
-  { key: 'limoeiro-do-norte', label: 'Limoeiro do Norte — CE', category: 'Município', lat: -5.1456, lng: -38.0981, patterns: ['limoeiro'] },
-  { key: 'russas', label: 'Russas — CE', category: 'Município', lat: -4.9403, lng: -37.9756, patterns: ['russas'] },
-  { key: 'aracati', label: 'Aracati — CE', category: 'Município', lat: -4.5617, lng: -37.7697, patterns: ['aracati'] },
-  { key: 'clc', label: 'CLC (Ponto Recorrente)', category: 'Cliente / Polo', lat: -5.1725, lng: -37.3595, patterns: ['clc'] },
-  { key: 'ebs', label: 'EBS (Ponto Recorrente)', category: 'Cliente / Polo', lat: -5.2065, lng: -37.3515, patterns: ['ebs'] },
-  { key: 'lm-serralheria', label: 'LM Serralheria', category: 'Cliente / Polo', lat: -5.1905, lng: -37.3522, patterns: ['lm serralheria'] },
-  { key: 'santo-antonio', label: 'Santo Antônio — Mossoró/RN', category: 'Bairro', lat: -5.1731, lng: -37.3492, patterns: ['santo antonio'] },
-  { key: 'dom-jaime', label: 'Dom Jaime Câmara — Mossoró/RN', category: 'Bairro', lat: -5.2145, lng: -37.3345, patterns: ['dom jaime', 'vinte e quatro', 'costa e silva'] },
-  { key: 'sumare', label: 'Sumaré — Mossoró/RN', category: 'Bairro', lat: -5.2061, lng: -37.3195, patterns: ['sumare'] },
-  { key: 'paredoes', label: 'Paredões — Mossoró/RN', category: 'Bairro', lat: -5.1842, lng: -37.3375, patterns: ['paredoes'] },
-  { key: 'aeroporto', label: 'Aeroporto — Mossoró/RN', category: 'Bairro', lat: -5.1994, lng: -37.3614, patterns: ['aeroporto'] },
+// Operational corridor covering RN, CE, PB and PE (prevents corrupted GPS like US/South-Brazil misfires)
+export const OPERATIONAL_REGION_BOUNDS = {
+  minLat: -8.5,
+  maxLat: -2.5,
+  minLng: -41.5,
+  maxLng: -34.0,
+};
+
+export function isCoordInOperationalRegion(coords) {
+  if (!coords || typeof coords.lat !== 'number' || typeof coords.lng !== 'number') return false;
+  if (!Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) return false;
+  return (
+    coords.lat >= OPERATIONAL_REGION_BOUNDS.minLat &&
+    coords.lat <= OPERATIONAL_REGION_BOUNDS.maxLat &&
+    coords.lng >= OPERATIONAL_REGION_BOUNDS.minLng &&
+    coords.lng <= OPERATIONAL_REGION_BOUNDS.maxLng
+  );
+}
+
+export function haversineDistanceKm(a, b) {
+  if (!a || !b) return Infinity;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+// Verified Mossoro/RN & regional industrial clients, neighborhoods, districts & cities.
+// Specific recurrent industrial clients come first so they don't collapse into generic districts.
+export const KNOWN_LOCATIONS = [
+  // Verified recurrent clients & industrial poles (Google Places API New verified)
+  {
+    key: 'clc',
+    label: 'CLC Construtora — Alto do Sumaré',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -5.240674,
+    lng: -37.332147,
+    patterns: ['clc', 'clc construtora'],
+  },
+  {
+    key: 'ebs',
+    label: 'EBS Perfurações — Distrito Industrial',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -5.13272,
+    lng: -37.343965,
+    patterns: ['ebs', 'ebs perfuracoes', 'ebs perfuracao'],
+  },
+  {
+    key: 'engepetrol',
+    label: 'Engepetrol — Distrito Industrial',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -5.132495,
+    lng: -37.345173,
+    patterns: ['engepetrol'],
+  },
+  {
+    key: 'sal-garca',
+    label: 'Refinaria Sal Garça — Distrito Industrial',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -5.126211,
+    lng: -37.342405,
+    patterns: ['sal garca', 'refinaria de sal garca'],
+  },
+  {
+    key: 'ciocaju',
+    label: 'Ciocaju — Distrito Industrial Santa Júlia',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -5.118696,
+    lng: -37.342018,
+    patterns: ['ciocaju'],
+  },
+  {
+    key: 'ultra-minerios',
+    label: 'Ultra Minérios — RN-015 km 12',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -5.140605,
+    lng: -37.467199,
+    patterns: ['ultra minerios', 'fabrica ultra minerios'],
+  },
+  {
+    key: 'batista-torneiro',
+    label: 'Batista Torneiro — Alto da Conceição',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -5.200848,
+    lng: -37.347738,
+    patterns: ['batista torneiro'],
+  },
+  {
+    key: 'agricola-famosa',
+    label: 'Agrícola Famosa — Tibau/RN',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -4.870011,
+    lng: -37.333265,
+    patterns: ['agricola famosa', 'fazenda famosa'],
+  },
+  {
+    key: 'lm-serralheria',
+    label: 'LM Serralheria — Mossoró/RN',
+    category: 'Cliente / Polo',
+    isSpecificEntity: true,
+    verified: false,
+    lat: -5.1905,
+    lng: -37.3522,
+    patterns: ['lm serralheria'],
+  },
+  {
+    key: 'piquiri',
+    label: 'Salina Piquiri — Mossoró/RN',
+    category: 'Salina / Polo',
+    isSpecificEntity: true,
+    verified: true,
+    lat: -5.086774,
+    lng: -37.186489,
+    patterns: ['salina piquiri', 'piquiri'],
+  },
+
+  // Mossoro/RN neighborhoods & industrial districts (verified coordinates)
+  {
+    key: 'santa-julia',
+    label: 'Santa Júlia — Distrito Industrial',
+    category: 'Distrito Industrial',
+    verified: true,
+    lat: -5.13272,
+    lng: -37.3445,
+    patterns: ['santa julia', 'dehuel vieira diniz', 'deuel vieira', 'industrial dehuel'],
+  },
+  {
+    key: 'nova-betania',
+    label: 'Nova Betânia — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.178574,
+    lng: -37.366126,
+    patterns: ['nova betania', 'rj9g+68f'],
+  },
+  {
+    key: 'alto-da-conceicao',
+    label: 'Alto da Conceição — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.201144,
+    lng: -37.350356,
+    patterns: ['alto da conceicao', 'alberto maranhao'],
+  },
+  {
+    key: 'bom-jesus',
+    label: 'Bom Jesus — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.229623,
+    lng: -37.353115,
+    patterns: ['bom jesus', 'josefa xavier'],
+  },
+  {
+    key: 'abolicao',
+    label: 'Abolição — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.158089,
+    lng: -37.364025,
+    patterns: ['abolicao', 'abel coelho'],
+  },
+  {
+    key: 'centro-mossoro',
+    label: 'Centro — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.191664,
+    lng: -37.342314,
+    patterns: ['centro, mossoro', 'centro - mossoro'],
+  },
+  {
+    key: 'passagem-de-pedras',
+    label: 'Passagem de Pedras — Mossoró/RN',
+    category: 'Zona Rural',
+    verified: true,
+    lat: -5.155749,
+    lng: -37.285845,
+    patterns: ['passagem de pedra', 'passagem de pedras'],
+  },
+  {
+    key: 'santo-antonio',
+    label: 'Santo Antônio — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.184292,
+    lng: -37.346676,
+    patterns: ['santo antonio'],
+  },
+  {
+    key: 'dom-jaime',
+    label: 'Dom Jaime Câmara — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.229529,
+    lng: -37.318161,
+    patterns: ['dom jaime', 'vinte e quatro', 'costa e silva'],
+  },
+  {
+    key: 'sumare',
+    label: 'Alto do Sumaré — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.231982,
+    lng: -37.326608,
+    patterns: ['sumare'],
+  },
+  {
+    key: 'paredoes',
+    label: 'Paredões — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.183683,
+    lng: -37.334532,
+    patterns: ['paredoes'],
+  },
+  {
+    key: 'aeroporto',
+    label: 'Aeroporto — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.192574,
+    lng: -37.362968,
+    patterns: ['aeroporto'],
+  },
+  {
+    key: 'santa-delmira',
+    label: 'Santa Delmira — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.147924,
+    lng: -37.362247,
+    patterns: ['santa delmira'],
+  },
+  {
+    key: 'alto-de-sao-manoel',
+    label: 'Alto de São Manoel — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.213424,
+    lng: -37.333956,
+    patterns: ['alto de sao manoel', 'alto sao manoel'],
+  },
+  {
+    key: 'redencao',
+    label: 'Redenção — Mossoró/RN',
+    category: 'Bairro',
+    verified: true,
+    lat: -5.140764,
+    lng: -37.348762,
+    patterns: ['redencao'],
+  },
+
+  // Regional cities (RN / CE)
+  {
+    key: 'barauna',
+    label: 'Baraúna — RN',
+    category: 'Município',
+    verified: true,
+    lat: -5.079335,
+    lng: -37.617164,
+    patterns: ['barauna', 'baraunas'],
+  },
+  {
+    key: 'assu',
+    label: 'Assú — RN',
+    category: 'Município',
+    verified: true,
+    lat: -5.575593,
+    lng: -36.915023,
+    patterns: ['assu', 'acu -', 'frutilandia', 'madre cistina', 'madre cristina'],
+  },
+  {
+    key: 'tibau',
+    label: 'Tibau — RN',
+    category: 'Município',
+    verified: true,
+    lat: -4.83766,
+    lng: -37.255687,
+    patterns: ['tibau'],
+  },
+  {
+    key: 'areia-branca',
+    label: 'Areia Branca — RN',
+    category: 'Município',
+    verified: true,
+    lat: -4.95247,
+    lng: -37.12792,
+    patterns: ['areia branca'],
+  },
+  {
+    key: 'grossos',
+    label: 'Grossos — RN',
+    category: 'Município',
+    verified: true,
+    lat: -4.981091,
+    lng: -37.162382,
+    patterns: ['grossos'],
+  },
+  {
+    key: 'porto-do-mangue',
+    label: 'Porto do Mangue — RN',
+    category: 'Município',
+    verified: true,
+    lat: -5.068227,
+    lng: -36.779941,
+    patterns: ['porto do mangue'],
+  },
+  {
+    key: 'upanema',
+    label: 'Upanema — RN',
+    category: 'Município',
+    verified: true,
+    lat: -5.640801,
+    lng: -37.258219,
+    patterns: ['upanema'],
+  },
+  {
+    key: 'apodi',
+    label: 'Apodi — RN',
+    category: 'Município',
+    verified: true,
+    lat: -5.662248,
+    lng: -37.798869,
+    patterns: ['apodi'],
+  },
+  {
+    key: 'serra-do-mel',
+    label: 'Serra do Mel — RN',
+    category: 'Município',
+    verified: true,
+    lat: -5.1704,
+    lng: -37.040234,
+    patterns: ['serra do mel'],
+  },
+  {
+    key: 'dix-sept',
+    label: 'Gov. Dix-Sept Rosado — RN',
+    category: 'Município',
+    verified: true,
+    lat: -5.458565,
+    lng: -37.522196,
+    patterns: ['dix-sept', 'dix sept'],
+  },
+  {
+    key: 'limoeiro-do-norte',
+    label: 'Limoeiro do Norte — CE',
+    category: 'Município',
+    verified: true,
+    lat: -5.146729,
+    lng: -38.096477,
+    patterns: ['limoeiro'],
+  },
+  {
+    key: 'russas',
+    label: 'Russas — CE',
+    category: 'Município',
+    verified: true,
+    lat: -4.941419,
+    lng: -37.976262,
+    patterns: ['russas'],
+  },
+  {
+    key: 'aracati',
+    label: 'Aracati — CE',
+    category: 'Município',
+    verified: true,
+    lat: -4.561215,
+    lng: -37.768857,
+    patterns: ['aracati'],
+  },
+  {
+    key: 'quixere',
+    label: 'Quixeré — CE',
+    category: 'Município',
+    verified: true,
+    lat: -5.072829,
+    lng: -37.989486,
+    patterns: ['quixere'],
+  },
 ];
 
 export function stripAccents(str) {
@@ -57,6 +427,33 @@ export function cleanTextForMatch(str) {
     .replace(/[*_`~]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function stripUrlsForPatternMatch(str) {
+  return String(str || '').replace(/https?:\/\/[^\s<>"')]+/gi, ' ');
+}
+
+function escapeRegex(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const PATTERN_REGEX_CACHE = new Map();
+
+function matchesPatternSafely(normalizedText, pattern) {
+  if (!normalizedText || !pattern) return false;
+  let re = PATTERN_REGEX_CACHE.get(pattern);
+  if (!re) {
+    // Word/token boundaries prevent random hashes or partial substrings from misfiring
+    re = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(pattern)}(?:$|[^a-z0-9])`);
+    PATTERN_REGEX_CACHE.set(pattern, re);
+  }
+  return re.test(normalizedText);
+}
+
+function findMatchingKnownLocation(rawText) {
+  const norm = cleanTextForMatch(stripUrlsForPatternMatch(rawText));
+  if (!norm) return null;
+  return KNOWN_LOCATIONS.find((loc) => loc.patterns.some((p) => matchesPatternSafely(norm, p))) || null;
 }
 
 export function isShortMapsUrl(val) {
@@ -129,7 +526,7 @@ export function buildGoogleMapsDirectionsUrl(endereco, resolvedShortLinks = null
   const raw = String(endereco || '').trim();
   if (!raw) return 'https://www.google.com/maps';
   const coords = extractCoordinates(raw);
-  if (coords) {
+  if (coords && isCoordInOperationalRegion(coords)) {
     return `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}`;
   }
   const shortUrl = extractFirstShortMapsUrl(raw);
@@ -152,7 +549,8 @@ export function formatAddressForDisplay(endereco, resolvedShortLinks = null) {
   const raw = String(endereco || '').trim();
   if (!raw) return { text: '', hasExactGps: false, isPendingShortLink: false };
 
-  const hasDirectCoords = Boolean(extractCoordinates(raw));
+  const directCoords = extractCoordinates(raw);
+  const hasDirectCoords = Boolean(directCoords && isCoordInOperationalRegion(directCoords));
   const shortUrl = extractFirstShortMapsUrl(raw);
   const resolvedEntry = shortUrl && resolvedShortLinks ? resolvedShortLinks[shortUrl] : null;
 
@@ -223,20 +621,89 @@ function formatLocationDisplay(raw) {
     .split(' ')
     .map((word, idx) => {
       if (idx > 0 && lowercaseWords.has(word)) return word;
-      if (word === 'rn' || word === 'ce' || word === 'pb') return word.toUpperCase();
+      if (word === 'rn' || word === 'ce' || word === 'pb' || word === 'pe') return word.toUpperCase();
       return word.charAt(0).toUpperCase() + word.slice(1);
     })
     .join(' ');
 }
 
+function buildSmartGeocodeQuery(rawAddress) {
+  const cleaned = String(rawAddress || '')
+    .replace(/\s*\(GPS:\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\)/gi, '')
+    .replace(/\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+
+  const norm = cleanTextForMatch(cleaned);
+  const alreadyHasStateOrOtherCity =
+    /(?:^|[\s,\-/])(rn|ce|pb|pe|brasil|brazil|ceara|paraiba|pernambuco|rio grande do norte)(?:$|[\s,\-/])/.test(norm) ||
+    /(?:^|[\s,\-/])(natal|fortaleza|recife|joao pessoa|caico|cruzeta|quixere|limoeiro|russas|aracati|barauna|assu|apodi|areia branca|grossos|tibau|porto do mangue|serra do mel|upanema|pau dos ferros|macau|guamare|mossoro)(?:$|[\s,\-/])/.test(norm);
+
+  if (alreadyHasStateOrOtherCity) {
+    return norm.includes('brasil') || norm.includes('brazil') ? cleaned : `${cleaned}, Brasil`;
+  }
+  return `${cleaned}, Mossoró - RN, Brasil`;
+}
+
+function buildExactGpsEntry({ coords, rawAddress, rawClient, resolvedShort = null }) {
+  const gridKey = `gps:${coords.lat.toFixed(3)},${coords.lng.toFixed(3)}`;
+  const stripped = String(rawAddress || '')
+    .replace(/https?:\/\/[^\s<>"')]+/gi, '')
+    .replace(/\s*\(GPS:\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\)/gi, '')
+    .replace(/\n+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let displayLabel = '';
+  if (resolvedShort) {
+    const shortRegion = [resolvedShort.road || resolvedShort.neighborhood, resolvedShort.city]
+      .filter(Boolean)
+      .join(' — ');
+    displayLabel = shortRegion || resolvedShort.formattedAddress || '';
+  }
+  if (!displayLabel && stripped) {
+    const parts = stripped.split(',').map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 3) {
+      displayLabel = `${parts[0]} — ${parts.slice(2, 4).join(', ')}`;
+    } else {
+      displayLabel = stripped;
+    }
+  }
+  if (!displayLabel && rawClient) {
+    displayLabel = `${rawClient} (GPS Exato)`;
+  }
+  if (!displayLabel) {
+    displayLabel = `Ponto GPS (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`;
+  }
+
+  return {
+    key: gridKey,
+    label: formatLocationDisplay(displayLabel).slice(0, 72),
+    category: resolvedShort ? 'Link GPS Expandido' : 'Coordenada GPS Exata',
+    rawAddress,
+    isEmpty: false,
+    isShortUrl: false,
+    explicitCoords: coords,
+    presetCoords: null,
+    presetVerified: true,
+    hasInvalidCoords: false,
+    geocodeQuery: null,
+  };
+}
+
 /**
  * Classifies and normalizes a delivery's address/location for reporting and mapping.
  * Accepts optional `resolvedShortLinks` dictionary mapping short Google Maps URLs -> resolved coords/address.
+ * Guarantees:
+ * - Out-of-region / corrupted coordinates (e.g. outside RN/CE/PB/PE corridor) are rejected safely.
+ * - Valid explicit GPS coordinates are preserved at their real location instead of collapsing into
+ *   generic neighborhood/city hubs or hijacking a hub's center.
+ * - Short URL hashes never falsely trigger keyword patterns.
  */
 export function normalizeDeliveryLocation(delivery, resolvedShortLinks = null) {
   const rawAddress = String(delivery?.endereco || '').trim();
   const rawClient = String(delivery?.cliente || '').trim();
-  const combinedNorm = cleanTextForMatch(`${rawAddress} ${rawClient}`);
 
   if (!rawAddress) {
     return {
@@ -248,63 +715,57 @@ export function normalizeDeliveryLocation(delivery, resolvedShortLinks = null) {
       isShortUrl: false,
       explicitCoords: null,
       presetCoords: null,
+      presetVerified: false,
+      hasInvalidCoords: false,
       geocodeQuery: null,
     };
   }
 
-  const explicitCoords = extractCoordinates(rawAddress);
+  const rawExplicitCoords = extractCoordinates(rawAddress);
+  const hasInvalidCoords = Boolean(rawExplicitCoords && !isCoordInOperationalRegion(rawExplicitCoords));
+  const explicitCoords = rawExplicitCoords && !hasInvalidCoords ? rawExplicitCoords : null;
+
   const shortUrl = extractFirstShortMapsUrl(rawAddress);
   const shortUrlFlag = Boolean(shortUrl || isShortMapsUrl(rawAddress));
   const resolvedShort = shortUrl && resolvedShortLinks ? resolvedShortLinks[shortUrl] : null;
   const httpUrl = isHttpUrl(rawAddress);
 
+  // 1. Expanded short Google Maps URL with valid in-region coordinates
   if (resolvedShort && resolvedShort.ok && typeof resolvedShort.lat === 'number' && typeof resolvedShort.lng === 'number') {
     const resolvedCoords = { lat: resolvedShort.lat, lng: resolvedShort.lng };
-    const searchableResolved = cleanTextForMatch(
-      `${resolvedShort.formattedAddress || ''} ${resolvedShort.neighborhood || ''} ${resolvedShort.city || ''} ${rawAddress}`
-    );
-    const matchedResolvedHub = KNOWN_LOCATIONS.find((loc) =>
-      loc.patterns.some((p) => searchableResolved.includes(p))
-    );
-    if (matchedResolvedHub) {
-      return {
-        key: matchedResolvedHub.key,
-        label: matchedResolvedHub.label,
-        category: matchedResolvedHub.category,
-        rawAddress,
-        isEmpty: false,
-        isShortUrl: false,
-        explicitCoords: resolvedCoords,
-        presetCoords: { lat: matchedResolvedHub.lat, lng: matchedResolvedHub.lng },
-        geocodeQuery: null,
-      };
+    if (isCoordInOperationalRegion(resolvedCoords)) {
+      const entityMatch = findMatchingKnownLocation(
+        `${resolvedShort.formattedAddress || ''} ${rawAddress} ${rawClient}`
+      );
+      // Group under a specific recurrent industrial client only if the GPS pin actually sits near that entity (<= 2.5 km)
+      if (
+        entityMatch?.isSpecificEntity &&
+        haversineDistanceKm(resolvedCoords, { lat: entityMatch.lat, lng: entityMatch.lng }) <= 2.5
+      ) {
+        return {
+          key: entityMatch.key,
+          label: entityMatch.label,
+          category: entityMatch.category,
+          rawAddress,
+          isEmpty: false,
+          isShortUrl: false,
+          explicitCoords: resolvedCoords,
+          presetCoords: { lat: entityMatch.lat, lng: entityMatch.lng },
+          presetVerified: Boolean(entityMatch.verified),
+          hasInvalidCoords: false,
+          geocodeQuery: null,
+        };
+      }
+
+      // Preserve exact GPS pin instead of collapsing distinct locations onto a generic city/neighborhood center
+      return buildExactGpsEntry({ coords: resolvedCoords, rawAddress, rawClient, resolvedShort });
     }
-
-    const regionLabel = [resolvedShort.neighborhood || resolvedShort.road, resolvedShort.city]
-      .filter(Boolean)
-      .join(' — ');
-    const displayLabel =
-      regionLabel ||
-      resolvedShort.formattedAddress ||
-      `Ponto GPS (${resolvedCoords.lat.toFixed(4)}, ${resolvedCoords.lng.toFixed(4)})`;
-
-    return {
-      key: `gps-short:${cleanTextForMatch(displayLabel).slice(0, 48)}`,
-      label: formatLocationDisplay(displayLabel),
-      category: resolvedShort.city ? 'Link GPS Expandido' : 'Coordenada GPS',
-      rawAddress,
-      isEmpty: false,
-      isShortUrl: false,
-      explicitCoords: resolvedCoords,
-      presetCoords: null,
-      geocodeQuery: null,
-    };
   }
 
+  // 2. Unexpanded short Google Maps URL or raw HTTP link without valid explicit coordinates
   if (shortUrlFlag || (httpUrl && !explicitCoords)) {
-    const matchedTextFirst = KNOWN_LOCATIONS.find((loc) =>
-      loc.patterns.some((p) => combinedNorm.includes(p))
-    );
+    // Only match clean non-URL text (address notes + client) using word boundaries so URL hashes never misfire
+    const matchedTextFirst = findMatchingKnownLocation(`${stripUrlsForPatternMatch(rawAddress)} ${rawClient}`);
     if (matchedTextFirst) {
       return {
         key: matchedTextFirst.key,
@@ -313,8 +774,10 @@ export function normalizeDeliveryLocation(delivery, resolvedShortLinks = null) {
         rawAddress,
         isEmpty: false,
         isShortUrl: shortUrlFlag,
-        explicitCoords: explicitCoords || null,
+        explicitCoords: null,
         presetCoords: { lat: matchedTextFirst.lat, lng: matchedTextFirst.lng },
+        presetVerified: Boolean(matchedTextFirst.verified),
+        hasInvalidCoords,
         geocodeQuery: null,
       };
     }
@@ -329,15 +792,41 @@ export function normalizeDeliveryLocation(delivery, resolvedShortLinks = null) {
       isShortUrl: shortUrlFlag,
       explicitCoords: null,
       presetCoords: null,
+      presetVerified: false,
+      hasInvalidCoords,
       geocodeQuery: null,
     };
   }
 
-  // Try matching known regional hubs / neighborhoods / cities
+  // 3. Valid in-region explicit GPS coordinates in the address field
+  if (explicitCoords) {
+    const matchedEntity = findMatchingKnownLocation(`${rawAddress} ${rawClient}`);
+    if (
+      matchedEntity?.isSpecificEntity &&
+      haversineDistanceKm(explicitCoords, { lat: matchedEntity.lat, lng: matchedEntity.lng }) <= 2.5
+    ) {
+      return {
+        key: matchedEntity.key,
+        label: matchedEntity.label,
+        category: matchedEntity.category,
+        rawAddress,
+        isEmpty: false,
+        isShortUrl: false,
+        explicitCoords,
+        presetCoords: { lat: matchedEntity.lat, lng: matchedEntity.lng },
+        presetVerified: Boolean(matchedEntity.verified),
+        hasInvalidCoords: false,
+        geocodeQuery: null,
+      };
+    }
+
+    // Keep exact GPS coordinate independent so it never collapses into or hijacks a generic neighborhood/city hub
+    return buildExactGpsEntry({ coords: explicitCoords, rawAddress, rawClient });
+  }
+
+  // 4. Textual address matching verified regional hubs / industrial clients / neighborhoods / cities
   const addrNorm = cleanTextForMatch(rawAddress);
-  const matched = KNOWN_LOCATIONS.find((loc) =>
-    loc.patterns.some((p) => addrNorm.includes(p))
-  );
+  const matched = findMatchingKnownLocation(rawAddress);
 
   if (matched) {
     return {
@@ -347,23 +836,24 @@ export function normalizeDeliveryLocation(delivery, resolvedShortLinks = null) {
       rawAddress,
       isEmpty: false,
       isShortUrl: false,
-      explicitCoords,
+      explicitCoords: null,
       presetCoords: { lat: matched.lat, lng: matched.lng },
-      geocodeQuery: `${rawAddress.replace(/\n/g, ' ')}, Rio Grande do Norte, Brasil`,
+      presetVerified: Boolean(matched.verified),
+      hasInvalidCoords,
+      geocodeQuery: buildSmartGeocodeQuery(rawAddress),
     };
   }
 
-  // Heuristic for generic operational notes vs real addresses
+  // 5. Heuristic for generic operational notes vs real addresses
   if (
     addrNorm.includes('aguardando') ||
     addrNorm.includes('enviado para') ||
+    addrNorm.includes('enviado via whats') ||
     addrNorm.includes('terca feira') ||
     addrNorm.includes('segunda') ||
     addrNorm.includes('retirar')
   ) {
-    const fallbackClient = KNOWN_LOCATIONS.find((loc) =>
-      loc.patterns.some((p) => combinedNorm.includes(p))
-    );
+    const fallbackClient = findMatchingKnownLocation(`${rawAddress} ${rawClient}`);
     if (fallbackClient) {
       return {
         key: fallbackClient.key,
@@ -372,8 +862,10 @@ export function normalizeDeliveryLocation(delivery, resolvedShortLinks = null) {
         rawAddress,
         isEmpty: false,
         isShortUrl: false,
-        explicitCoords,
+        explicitCoords: null,
         presetCoords: { lat: fallbackClient.lat, lng: fallbackClient.lng },
+        presetVerified: Boolean(fallbackClient.verified),
+        hasInvalidCoords,
         geocodeQuery: null,
       };
     }
@@ -384,19 +876,20 @@ export function normalizeDeliveryLocation(delivery, resolvedShortLinks = null) {
       rawAddress,
       isEmpty: false,
       isShortUrl: false,
-      explicitCoords,
+      explicitCoords: null,
       presetCoords: null,
+      presetVerified: false,
+      hasInvalidCoords,
       geocodeQuery: null,
     };
   }
 
-  // Standard street / neighborhood address grouping
+  // 6. Standard street / company / reference address grouping
   const cleanDisplay = rawAddress.replace(/\s*\(GPS:\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\)/gi, '').trim();
   const firstLine = cleanDisplay.split('\n').filter(Boolean)[0] || cleanDisplay;
   const parts = firstLine.split(',').map((p) => p.trim()).filter(Boolean);
   let canonicalText = firstLine;
   if (parts.length >= 3) {
-    // Usually "Rua X, 123, Bairro" -> highlight Bairro + Cidade if present
     canonicalText = parts.slice(2).join(', ');
   } else if (parts.length === 2 && /^\d+/.test(parts[1])) {
     canonicalText = parts[0];
@@ -412,16 +905,27 @@ export function normalizeDeliveryLocation(delivery, resolvedShortLinks = null) {
     rawAddress,
     isEmpty: false,
     isShortUrl: false,
-    explicitCoords,
+    explicitCoords: null,
     presetCoords: null,
-    geocodeQuery: `${rawAddress.replace(/\n/g, ' ')}, Mossoró - RN, Brasil`,
+    presetVerified: false,
+    hasInvalidCoords,
+    geocodeQuery: buildSmartGeocodeQuery(rawAddress),
   };
 }
 
 export function loadGeocodeCache() {
   try {
     if (typeof localStorage === 'undefined') return {};
-    return JSON.parse(localStorage.getItem(GEOCODE_CACHE_KEY) || '{}');
+    const parsed = JSON.parse(localStorage.getItem(GEOCODE_CACHE_KEY) || '{}');
+    if (!parsed || typeof parsed !== 'object') return {};
+    // Filter out any corrupted or out-of-region cached entries automatically
+    const clean = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && isCoordInOperationalRegion(v)) {
+        clean[k] = v;
+      }
+    }
+    return clean;
   } catch {
     return {};
   }

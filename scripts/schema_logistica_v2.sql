@@ -138,12 +138,22 @@ CREATE TABLE IF NOT EXISTS public.romaneio_itens (
   unidade text DEFAULT 'UN'
 );
 
+CREATE TABLE IF NOT EXISTS public.locais_mapa_travados (
+  location_key text PRIMARY KEY,
+  label text NOT NULL,
+  lat double precision NOT NULL,
+  lng double precision NOT NULL,
+  formatted_address text,
+  locked_by text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- RLS e políticas abertas (compatível com o cliente atual do Logística)
 DO $$
 DECLARE
   t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['motoristas','veiculos','vendedores','profiles','materiais','coletas','entregas','romaneios','romaneio_itens']
+  FOREACH t IN ARRAY ARRAY['motoristas','veiculos','vendedores','profiles','materiais','coletas','entregas','romaneios','romaneio_itens','locais_mapa_travados']
   LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', t);
     EXECUTE format('DROP POLICY IF EXISTS "Allow all access" ON public.%I;', t);

@@ -94,7 +94,8 @@ test('locationUtils: parses short links, formats readable GPS addresses, builds 
     shortCache
   );
   assert.equal(loc.isShortUrl, false);
-  assert.equal(loc.key, 'alto-da-conceicao');
+  assert.ok(loc.key.startsWith('gps:'));
+  assert.ok(loc.label.includes('Alto da Conceição'));
   assert.deepEqual(loc.explicitCoords, { lat: -5.17296, lng: -37.333125 });
 });
 

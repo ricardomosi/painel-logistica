@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MapPin,
   Navigation,
@@ -10,10 +10,26 @@ import {
   Lock,
   Unlock,
   BarChart3,
+  ShieldCheck,
+  Satellite,
+  Map as MapIcon,
 } from 'lucide-react';
-import { loadGeocodeCache, saveGeocodeCache } from '../../lib/locationUtils';
+import AuthContext from '../../contexts/AuthContext';
+import {
+  isCoordInOperationalRegion,
+  loadGeocodeCache,
+  saveGeocodeCache,
+} from '../../lib/locationUtils';
 import { formatCurrencyBRL } from '../../lib/reportAnalytics';
+import {
+  fetchLockedMapPins,
+  loadLockedMapPinsLocal,
+  removeLockedMapPin,
+  saveLockedMapPin,
+  searchPlaceStrictRN,
+} from '../../services/mapPinsService';
 import CompanyDeliveriesModal from './CompanyDeliveriesModal';
+import PinLockModal from './PinLockModal';
 
 const MOSSORO_CENTER = { lat: -5.1882, lng: -37.3441 };
 
@@ -41,6 +57,9 @@ export default function DeliveryHeatmap({
   custoKm = 5.24,
   formattedPeriod = '',
 }) {
+  const auth = useContext(AuthContext) || {};
+  const lockedByName = auth?.profile?.nome || auth?.user?.email || 'Gestor';
+
   const heatmapBlockRef = useRef(null);
   const mapContainerRef = useRef(null);
   const googleMapRef = useRef(null);
@@ -53,12 +72,30 @@ export default function DeliveryHeatmap({
   const mappablePointsRef = useRef([]);
 
   const [geocodeCache, setGeocodeCache] = useState(() => loadGeocodeCache());
+  const [lockedPins, setLockedPins] = useState(() => loadLockedMapPinsLocal());
+  const [cloudSyncAvailable, setCloudSyncAvailable] = useState(true);
   const [selectedLocKey, setSelectedLocKey] = useState(null);
   const [internalInspectedLoc, setInternalInspectedLoc] = useState(null);
+  const [pinLockTargetKey, setPinLockTargetKey] = useState(null);
+  const [mapLayer, setMapLayer] = useState('blueprint'); // 'blueprint' | 'satellite'
+  const [listFilter, setListFilter] = useState('all'); // 'all' | 'locked' | 'review'
   const [googleMapsReady, setGoogleMapsReady] = useState(
     () => typeof window !== 'undefined' && Boolean(window.google?.maps?.Map)
   );
   const [geocodingPending, setGeocodingPending] = useState(false);
+
+  // Sync locked pins once on mount (60s TTL cache inside mapPinsService -> minimal egress)
+  useEffect(() => {
+    let active = true;
+    fetchLockedMapPins().then(({ pins, cloudSync }) => {
+      if (!active) return;
+      if (pins) setLockedPins(pins);
+      setCloudSyncAvailable(Boolean(cloudSync));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Watch briefly for async Google Maps script load
   useEffect(() => {
@@ -76,40 +113,80 @@ export default function DeliveryHeatmap({
     return () => clearInterval(timer);
   }, [googleMapsReady]);
 
-  // Resolve coordinates for visible locations
+  // Resolve coordinates with strict precedence:
+  // 1. Permanent Locked Pin > 2. Valid In-Region Explicit GPS > 3. Verified RN/CE Preset > 4. Strict Places/Geocoder Cache
   const resolvedLocations = useMemo(() => {
     return (locationsRanking || []).map((loc, idx) => {
-      const cached = geocodeCache?.[loc.key];
-      const coords =
-        loc.explicitCoords ||
-        loc.presetCoords ||
-        (cached && typeof cached.lat === 'number' && typeof cached.lng === 'number'
-          ? { lat: cached.lat, lng: cached.lng }
-          : null);
+      const lockEntry = lockedPins?.[loc.key] || null;
+      const isPinLocked = Boolean(
+        lockEntry &&
+          typeof lockEntry.lat === 'number' &&
+          typeof lockEntry.lng === 'number' &&
+          Number.isFinite(lockEntry.lat) &&
+          Number.isFinite(lockEntry.lng)
+      );
 
-      const resolutionType = loc.explicitCoords
-        ? 'Coordenada exata'
-        : loc.presetCoords
-          ? 'Polo / Bairro RN'
-          : coords
-            ? 'Geocodificado'
-            : loc.isShortUrl
-              ? 'Link curto maps.app.goo.gl'
-              : loc.isEmpty
-                ? 'Sem endereço'
-                : 'Texto / Observação';
+      const validExplicit =
+        loc.explicitCoords && isCoordInOperationalRegion(loc.explicitCoords)
+          ? loc.explicitCoords
+          : null;
+
+      const cached = geocodeCache?.[loc.key];
+      const validCached =
+        cached && isCoordInOperationalRegion(cached)
+          ? { lat: cached.lat, lng: cached.lng }
+          : null;
+
+      const coords = isPinLocked
+        ? { lat: lockEntry.lat, lng: lockEntry.lng }
+        : validExplicit || loc.presetCoords || validCached || null;
+
+      const isGenericBucket = loc.isEmpty || loc.key === 'link-maps-curto' || loc.key === 'sem-endereco';
+      const canLockPin = !isGenericBucket;
+
+      const resolutionType = isPinLocked
+        ? 'Pin Travado (Exato)'
+        : validExplicit
+          ? 'GPS Exato'
+          : loc.presetCoords
+            ? loc.hasInvalidCoords
+              ? 'Polo Verificado (GPS inválido bloqueado)'
+              : loc.presetVerified
+                ? 'Polo Verificado RN'
+                : 'Polo Aproximado'
+            : validCached
+              ? cached.source === 'google_places_new'
+                ? 'Google Places (RN)'
+                : 'Geocodificado (RN)'
+              : loc.isShortUrl
+                ? 'Link curto maps.app.goo.gl'
+                : loc.isEmpty
+                  ? 'Sem endereço'
+                  : 'Pendente de revisão';
+
+      const needsReview =
+        canLockPin &&
+        !isPinLocked &&
+        (!coords || Boolean(loc.hasInvalidCoords) || (Boolean(loc.presetCoords) && !loc.presetVerified));
 
       return {
         ...loc,
         rank: idx + 1,
         coords,
+        isPinLocked,
+        canLockPin,
+        lockEntry,
+        needsReview,
         resolutionType,
       };
     });
-  }, [locationsRanking, geocodeCache]);
+  }, [locationsRanking, geocodeCache, lockedPins]);
 
   const mappablePoints = useMemo(
-    () => resolvedLocations.filter((l) => l.coords && typeof l.coords.lat === 'number' && typeof l.coords.lng === 'number'),
+    () =>
+      resolvedLocations.filter(
+        (l) => l.coords && typeof l.coords.lat === 'number' && typeof l.coords.lng === 'number'
+      ),
     [resolvedLocations]
   );
 
@@ -118,7 +195,10 @@ export default function DeliveryHeatmap({
   const pointsSignature = useMemo(
     () =>
       mappablePoints
-        .map((p) => `${p.key}:${p.coords.lat.toFixed(5)},${p.coords.lng.toFixed(5)}:${p.entregas}`)
+        .map(
+          (p) =>
+            `${p.key}:${p.coords.lat.toFixed(5)},${p.coords.lng.toFixed(5)}:${p.entregas}:${p.isPinLocked ? 1 : 0}`
+        )
         .join('|'),
     [mappablePoints]
   );
@@ -144,6 +224,8 @@ export default function DeliveryHeatmap({
 
   const coverageStats = useMemo(() => {
     const mappedDeliveries = mappablePoints.reduce((sum, l) => sum + (l.entregas || 0), 0);
+    const lockedHubsCount = resolvedLocations.filter((l) => l.isPinLocked).length;
+    const reviewHubsCount = resolvedLocations.filter((l) => l.needsReview).length;
     const shortUrlDeliveries =
       mapStats?.shortUrlCount ??
       resolvedLocations.filter((l) => l.isShortUrl).reduce((sum, l) => sum + (l.entregas || 0), 0);
@@ -153,33 +235,35 @@ export default function DeliveryHeatmap({
     return {
       mappedHubs: mappablePoints.length,
       mappedDeliveries,
+      lockedHubsCount,
+      reviewHubsCount,
       shortUrlDeliveries,
       totalEntregas,
       coveragePct: totalEntregas > 0 ? (mappedDeliveries / totalEntregas) * 100 : 0,
     };
   }, [mappablePoints, resolvedLocations, mapStats]);
 
-  // Background throttled geocoding for unresolved textual addresses (runs once per unique location key)
+  // Background throttled strict RN/CE Places + Geocoding queue for unresolved textual addresses
   useEffect(() => {
-    if (!googleMapsReady || typeof window === 'undefined' || !window.google?.maps?.Geocoder) {
+    if (!googleMapsReady || typeof window === 'undefined') {
       return undefined;
     }
 
     const candidates = resolvedLocations
       .filter(
         (loc) =>
+          !loc.isPinLocked &&
           !loc.coords &&
           !loc.isShortUrl &&
           !loc.isEmpty &&
           loc.geocodeQuery &&
           !attemptedGeocodeKeysRef.current.has(loc.key)
       )
-      .slice(0, 12);
+      .slice(0, 10);
 
     if (candidates.length === 0) return undefined;
 
     let cancelled = false;
-    const geocoder = new window.google.maps.Geocoder();
 
     async function runGeocodeQueue() {
       setGeocodingPending(true);
@@ -192,37 +276,23 @@ export default function DeliveryHeatmap({
         if (nextCache[candidate.key]) continue;
 
         try {
-          const result = await new Promise((resolve) => {
-            const timer = setTimeout(() => resolve(null), 2500);
-            geocoder.geocode(
-              {
-                address: candidate.geocodeQuery,
-                region: 'BR',
-              },
-              (results, status) => {
-                clearTimeout(timer);
-                if (status === 'OK' && results?.[0]?.geometry?.location) {
-                  resolve({
-                    lat: results[0].geometry.location.lat(),
-                    lng: results[0].geometry.location.lng(),
-                    formattedAddress: results[0].formatted_address || '',
-                  });
-                } else {
-                  resolve(null);
-                }
-              }
-            );
-          });
-
-          if (result) {
-            nextCache[candidate.key] = result;
+          const result = await searchPlaceStrictRN(candidate.geocodeQuery, { timeoutMs: 3000 });
+          if (result && isCoordInOperationalRegion(result)) {
+            nextCache[candidate.key] = {
+              lat: result.lat,
+              lng: result.lng,
+              formattedAddress: result.formattedAddress || '',
+              placeName: result.placeName || '',
+              source: result.source || 'google_places_new',
+              precision: result.precision || 'AREA',
+            };
             updated = true;
           }
         } catch {
           // Ignore single geocode failure
         }
 
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 180));
       }
 
       if (!cancelled) {
@@ -240,7 +310,20 @@ export default function DeliveryHeatmap({
     };
   }, [googleMapsReady, resolvedLocations]);
 
-  // 1. Create / update overlays ONLY when map becomes ready or actual point geometry/counts change
+  // Sync map layer toggle (Blueprint vs Satellite Hybrid)
+  useEffect(() => {
+    const map = googleMapRef.current;
+    if (!map) return;
+    if (mapLayer === 'satellite') {
+      map.setMapTypeId('hybrid');
+      map.setOptions({ styles: null });
+    } else {
+      map.setMapTypeId('roadmap');
+      map.setOptions({ styles: DARK_BLUEPRINT_MAP_STYLE });
+    }
+  }, [mapLayer, googleMapsReady]);
+
+  // 1. Create / update overlays ONLY when map becomes ready or actual point geometry/counts/locks change
   // NEVER reset/fitBounds while the user is locked on a selected location!
   useEffect(() => {
     if (!googleMapsReady || !mapContainerRef.current || typeof window === 'undefined' || !window.google?.maps) {
@@ -251,7 +334,8 @@ export default function DeliveryHeatmap({
       const map = new window.google.maps.Map(mapContainerRef.current, {
         center: MOSSORO_CENTER,
         zoom: 11,
-        styles: DARK_BLUEPRINT_MAP_STYLE,
+        mapTypeId: mapLayer === 'satellite' ? 'hybrid' : 'roadmap',
+        styles: mapLayer === 'satellite' ? undefined : DARK_BLUEPRINT_MAP_STYLE,
         disableDefaultUI: false,
         mapTypeControl: false,
         streetViewControl: false,
@@ -271,11 +355,18 @@ export default function DeliveryHeatmap({
           ? (window.__jpMapSpriteCache = window.__jpMapSpriteCache || new Map())
           : new Map();
 
-      const getMarkerSprite = (count, isHotspot, isSelected, baseScale) => {
+      const getMarkerSprite = (count, isHotspot, isSelected, baseScale, isPinLocked = false) => {
         const radius = isSelected ? Math.max(Math.round(baseScale) + 1, 15) : Math.max(Math.round(baseScale), 11);
-        const fill = isSelected ? '#00D4FF' : isHotspot ? '#F07127' : '#0081A7';
-        const strokeWidth = isSelected ? 2.5 : 1.5;
-        const cacheKey = `pin|${count}|${fill}|${radius}|${strokeWidth}`;
+        const fill = isSelected
+          ? '#00D4FF'
+          : isHotspot
+            ? '#F07127'
+            : isPinLocked
+              ? '#059669'
+              : '#0081A7';
+        const strokeColor = isPinLocked && !isSelected ? '#6EE7B7' : '#ffffff';
+        const strokeWidth = isSelected ? 2.5 : isPinLocked ? 2.2 : 1.5;
+        const cacheKey = `pin2|${count}|${fill}|${strokeColor}|${radius}|${strokeWidth}`;
         const pad = 2;
         const diameter = (radius + pad) * 2;
 
@@ -302,7 +393,7 @@ export default function DeliveryHeatmap({
 
             ctx.globalAlpha = 1;
             ctx.lineWidth = strokeWidth;
-            ctx.strokeStyle = '#ffffff';
+            ctx.strokeStyle = strokeColor;
             ctx.stroke();
 
             ctx.fillStyle = '#ffffff';
@@ -342,7 +433,6 @@ export default function DeliveryHeatmap({
     const points = mappablePointsRef.current || [];
     const lockedKey = selectedLocKeyRef.current;
 
-    // Only tear down infoWindow when nothing is locked so selected popup stays intact
     if (!lockedKey && infoWindowRef.current) {
       infoWindowRef.current.close();
     }
@@ -378,17 +468,18 @@ export default function DeliveryHeatmap({
 
       const isHotspot = idx < 3;
       const ratio = loc.entregas / maxEntregas;
-      const baseFill = isHotspot ? '#F07127' : '#0081A7';
+      const baseFill = isHotspot ? '#F07127' : loc.isPinLocked ? '#059669' : '#0081A7';
       const baseStroke = isHotspot ? '#fdba74' : '#38bdf8';
       const baseScale = 10 + ratio * 7;
       const baseFillOpacity = 0.16 + ratio * 0.24;
       const baseZIndex = Math.max(1, 500 - idx);
       const zIndex = isSelected ? 999 : baseZIndex;
       const roundedScale = Math.round(baseScale);
-      const iconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|${isSelected ? 1 : 0}|${roundedScale}`;
-      const normalIconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|0|${roundedScale}`;
-      const selectedIconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|1|${roundedScale}`;
-      const desiredTitle = `${loc.label} (${loc.entregas} entregas)`;
+      const lockBit = loc.isPinLocked ? 1 : 0;
+      const iconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|${isSelected ? 1 : 0}|${roundedScale}|${lockBit}`;
+      const normalIconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|0|${roundedScale}|${lockBit}`;
+      const selectedIconSig = `${loc.entregas}|${isHotspot ? 1 : 0}|1|${roundedScale}|${lockBit}`;
+      const desiredTitle = `${loc.label} (${loc.entregas} entregas)${loc.isPinLocked ? ' • Pin Travado' : ''}`;
 
       seenKeys.add(loc.key);
       let marker = jp?.markerPool?.get(loc.key);
@@ -399,7 +490,7 @@ export default function DeliveryHeatmap({
           position,
           title: desiredTitle,
           icon: jp
-            ? jp.getMarkerSprite(loc.entregas, isHotspot, isSelected, baseScale)
+            ? jp.getMarkerSprite(loc.entregas, isHotspot, isSelected, baseScale, loc.isPinLocked)
             : undefined,
           zIndex,
           optimized: points.length > 500,
@@ -435,7 +526,7 @@ export default function DeliveryHeatmap({
           marker.__lng = position.lng;
         }
         if (marker.__iconSig !== iconSig) {
-          marker.setIcon(jp.getMarkerSprite(loc.entregas, isHotspot, isSelected, baseScale));
+          marker.setIcon(jp.getMarkerSprite(loc.entregas, isHotspot, isSelected, baseScale, loc.isPinLocked));
           marker.__iconSig = iconSig;
         }
         if (marker.__zIndex !== zIndex) {
@@ -461,6 +552,7 @@ export default function DeliveryHeatmap({
         baseScale,
         baseFillOpacity,
         isHotspot,
+        isPinLocked: loc.isPinLocked,
         baseZIndex,
         normalIconSig,
         selectedIconSig,
@@ -477,13 +569,13 @@ export default function DeliveryHeatmap({
       });
     }
 
-    // Only auto-fit bounds on the very first load while no location is locked
     if (!lockedKey && !hasInitialFitRef.current) {
       fitMapToOverview();
       hasInitialFitRef.current = true;
     }
 
     return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [googleMapsReady, pointsSignature, fitMapToOverview]);
 
   // Cleanup pooled Google Maps markers only when component unmounts
@@ -531,7 +623,7 @@ export default function DeliveryHeatmap({
       if (prevOv && jp) {
         if (prevOv.marker.__iconSig !== prevOv.normalIconSig) {
           prevOv.marker.setIcon(
-            jp.getMarkerSprite(prevOv.loc.entregas, prevOv.isHotspot, false, prevOv.baseScale)
+            jp.getMarkerSprite(prevOv.loc.entregas, prevOv.isHotspot, false, prevOv.baseScale, prevOv.isPinLocked)
           );
           prevOv.marker.__iconSig = prevOv.normalIconSig;
         }
@@ -546,7 +638,13 @@ export default function DeliveryHeatmap({
     if (activeItem && jp) {
       if (activeItem.marker.__iconSig !== activeItem.selectedIconSig) {
         activeItem.marker.setIcon(
-          jp.getMarkerSprite(activeItem.loc.entregas, activeItem.isHotspot, true, activeItem.baseScale)
+          jp.getMarkerSprite(
+            activeItem.loc.entregas,
+            activeItem.isHotspot,
+            true,
+            activeItem.baseScale,
+            activeItem.isPinLocked
+          )
         );
         activeItem.marker.__iconSig = activeItem.selectedIconSig;
       }
@@ -570,22 +668,33 @@ export default function DeliveryHeatmap({
       }
       if (infoWindowRef.current) {
         const safeKeyAttr = encodeURIComponent(String(loc.key || ''));
+        const statusColor = loc.isPinLocked ? '#047857' : '#475569';
+        const lockBtnLabel = loc.isPinLocked ? 'Editar Trava' : 'Travar Pin';
         infoWindowRef.current.setContent(`
-          <div style="font-family: 'Hanken Grotesk', sans-serif; color: #0f172a; min-width: 210px; padding: 2px;">
+          <div style="font-family: 'Hanken Grotesk', sans-serif; color: #0f172a; min-width: 230px; padding: 2px;">
             <div style="font-weight: 800; font-size: 13px; margin-bottom: 3px;">${loc.label}</div>
-            <div style="font-size: 11px; color: #475569; margin-bottom: 6px;">${loc.category} • ${loc.resolutionType}</div>
+            <div style="font-size: 11px; color: ${statusColor}; font-weight: ${loc.isPinLocked ? '700' : '500'}; margin-bottom: 6px;">${loc.category} • ${loc.resolutionType}</div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11px; border-top: 1px solid #e2e8f0; padding-top: 6px;">
               <div><strong>${loc.entregas}</strong> entregas (${loc.sharePct.toFixed(1)}%)</div>
               <div><strong>${loc.km.toFixed(0)}</strong> km</div>
               <div style="grid-column: span 2; color: #0369a1; font-weight: 700;">Total: ${formatCurrencyBRL(loc.valorTotal)}</div>
             </div>
-            <button
-              type="button"
-              data-inspect-loc-key="${safeKeyAttr}"
-              style="margin-top: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 4px; background: #0081A7; color: #ffffff; font-size: 11px; font-weight: 700; cursor: pointer; text-transform: uppercase; letter-spacing: 0.04em;"
-            >
-              Ver Detalhes & Lista →
-            </button>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px;">
+              <button
+                type="button"
+                data-inspect-loc-key="${safeKeyAttr}"
+                style="padding: 6px 8px; border: 0; border-radius: 4px; background: #0081A7; color: #ffffff; font-size: 10.5px; font-weight: 700; cursor: pointer; text-transform: uppercase; letter-spacing: 0.03em;"
+              >
+                Detalhes →
+              </button>
+              <button
+                type="button"
+                data-lock-loc-key="${safeKeyAttr}"
+                style="padding: 6px 8px; border: 0; border-radius: 4px; background: ${loc.isPinLocked ? '#059669' : '#0f172a'}; color: #ffffff; font-size: 10.5px; font-weight: 700; cursor: pointer; text-transform: uppercase; letter-spacing: 0.03em;"
+              >
+                ${lockBtnLabel}
+              </button>
+            </div>
           </div>
         `);
         infoWindowRef.current.open({ map, anchor: marker, shouldFocus: false });
@@ -594,14 +703,16 @@ export default function DeliveryHeatmap({
       if (infoWindowRef.current) infoWindowRef.current.close();
       fitMapToOverview();
     }
-  }, [selectedLocKey, googleMapsReady, fitMapToOverview]);
+  }, [selectedLocKey, googleMapsReady, fitMapToOverview, pointsSignature]);
 
-  // 3. Auto-unlock only when user clicks/interacts outside the entire map block (ignoring open detail modal)
+  // 3. Auto-unlock only when user clicks/interacts outside the entire map block (ignoring open detail or pin-lock modals)
   useEffect(() => {
     if (!selectedLocKey) return undefined;
 
     const handlePointerDownOutside = (e) => {
-      if (e.target?.closest?.('#company-deliveries-modal')) return;
+      if (e.target?.closest?.('#company-deliveries-modal') || e.target?.closest?.('#pin-lock-modal')) {
+        return;
+      }
       const block = heatmapBlockRef.current;
       if (!block) return;
       if (!block.contains(e.target)) {
@@ -627,10 +738,48 @@ export default function DeliveryHeatmap({
     [onInspectLocation]
   );
 
+  const handleSavePinLock = useCallback(async (payload) => {
+    const res = await saveLockedMapPin(payload);
+    if (res?.pins) {
+      setLockedPins(res.pins);
+    }
+    setCloudSyncAvailable(Boolean(res?.cloudSynced));
+    if (payload?.locationKey) {
+      setSelectedLocKey(payload.locationKey);
+    }
+  }, []);
+
+  const handleRemovePinLock = useCallback(async (locationKey) => {
+    const res = await removeLockedMapPin(locationKey);
+    if (res?.pins) {
+      setLockedPins(res.pins);
+    }
+  }, []);
+
   const selectedLocation = useMemo(
-    () => resolvedLocations.find((l) => l.key === selectedLocKey) || resolvedLocations[0] || null,
+    () =>
+      resolvedLocations.find((l) => l.key === selectedLocKey) ||
+      resolvedLocations.find((l) => l.coords && l.canLockPin) ||
+      resolvedLocations[0] ||
+      null,
     [resolvedLocations, selectedLocKey]
   );
+
+  const pinLockTargetLocation = useMemo(
+    () => (pinLockTargetKey ? resolvedLocations.find((l) => l.key === pinLockTargetKey) || null : null),
+    [resolvedLocations, pinLockTargetKey]
+  );
+
+  const filteredLocationsList = useMemo(() => {
+    if (listFilter === 'locked') {
+      return resolvedLocations.filter((l) => l.isPinLocked);
+    }
+    if (listFilter === 'review') {
+      return resolvedLocations.filter((l) => l.needsReview);
+    }
+    return resolvedLocations;
+  }, [resolvedLocations, listFilter]);
+
   const isMapLocked = Boolean(selectedLocKey);
 
   // Blueprint SVG radar projection bounds (used when Google Maps isn't available or headless)
@@ -661,12 +810,21 @@ export default function DeliveryHeatmap({
       className="flex flex-col gap-3 min-w-0"
       onClickCapture={(e) => {
         const inspectBtn = e.target?.closest?.('[data-inspect-loc-key]');
-        if (!inspectBtn) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const rawKey = decodeURIComponent(inspectBtn.getAttribute('data-inspect-loc-key') || '');
-        const found = resolvedLocations.find((l) => l.key === rawKey);
-        if (found) openLocationDetails(found);
+        if (inspectBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const rawKey = decodeURIComponent(inspectBtn.getAttribute('data-inspect-loc-key') || '');
+          const found = resolvedLocations.find((l) => l.key === rawKey);
+          if (found) openLocationDetails(found);
+          return;
+        }
+        const lockBtn = e.target?.closest?.('[data-lock-loc-key]');
+        if (lockBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const rawKey = decodeURIComponent(lockBtn.getAttribute('data-lock-loc-key') || '');
+          if (rawKey) setPinLockTargetKey(rawKey);
+        }
       }}
     >
       {/* Coverage Strip */}
@@ -701,6 +859,21 @@ export default function DeliveryHeatmap({
         <div className="bg-[#020D1A]/75 border border-white/10 rounded-[4px] px-3 py-2 flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <div className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant truncate">
+              Pins Travados Exatos
+            </div>
+            <div className="text-base font-bold font-data-mono tabular-nums text-emerald-400">
+              {coverageStats.lockedHubsCount}{' '}
+              <span className="text-[11px] font-normal text-slate-400">
+                {coverageStats.reviewHubsCount > 0 ? `• ${coverageStats.reviewHubsCount} revisar` : 'verificados'}
+              </span>
+            </div>
+          </div>
+          <ShieldCheck size={16} className="text-emerald-400 shrink-0" />
+        </div>
+
+        <div className="bg-[#020D1A]/75 border border-white/10 rounded-[4px] px-3 py-2 flex items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant truncate">
               Maior Concentração
             </div>
             <div className="text-xs sm:text-sm font-bold text-white truncate" title={resolvedLocations[0]?.label || '-'}>
@@ -708,19 +881,6 @@ export default function DeliveryHeatmap({
             </div>
           </div>
           <Navigation size={16} className="text-[#F07127] shrink-0" />
-        </div>
-
-        <div className="bg-[#020D1A]/75 border border-white/10 rounded-[4px] px-3 py-2 flex items-center justify-between gap-2 min-w-0">
-          <div className="min-w-0">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant truncate">
-              Links Curtos (Goo.gl)
-            </div>
-            <div className="text-base font-bold font-data-mono tabular-nums text-amber-400">
-              {coverageStats.shortUrlDeliveries}{' '}
-              <span className="text-[10px] font-normal text-slate-400">agrupadas</span>
-            </div>
-          </div>
-          <AlertCircle size={16} className="text-amber-400 shrink-0" />
         </div>
       </div>
 
@@ -738,12 +898,12 @@ export default function DeliveryHeatmap({
             <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
               {isResolvingShortLinks && (
                 <span className="px-2 py-0.5 rounded-[4px] bg-amber-500/20 border border-amber-400/40 text-amber-300">
-                  Expandindo links curtos...
+                  Expandindo links...
                 </span>
               )}
               {geocodingPending && (
                 <span className="px-2 py-0.5 rounded-[4px] bg-[#0081A7]/25 border border-[#0081A7]/40 text-[#00D4FF]">
-                  Geocodificando endereços...
+                  Validando Places RN...
                 </span>
               )}
               {isMapLocked && (
@@ -758,8 +918,36 @@ export default function DeliveryHeatmap({
                   <span>Ver Todos / Destravar</span>
                 </button>
               )}
+              {googleMapsReady && (
+                <div className="inline-flex items-center bg-[#020D1A] border border-white/15 rounded-[4px] p-0.5">
+                  <button
+                    id="btn-map-layer-blueprint"
+                    type="button"
+                    onClick={() => setMapLayer('blueprint')}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[3px] transition-colors cursor-pointer ${
+                      mapLayer === 'blueprint' ? 'bg-[#0081A7] text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                    title="Mapa operacional Blueprint"
+                  >
+                    <MapIcon size={10} />
+                    <span>Mapa</span>
+                  </button>
+                  <button
+                    id="btn-map-layer-satellite"
+                    type="button"
+                    onClick={() => setMapLayer('satellite')}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[3px] transition-colors cursor-pointer ${
+                      mapLayer === 'satellite' ? 'bg-[#0081A7] text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                    title="Satélite com ruas e empresas para conferência visual"
+                  >
+                    <Satellite size={10} />
+                    <span>Satélite</span>
+                  </button>
+                </div>
+              )}
               <span className="px-2 py-0.5 rounded-[4px] bg-white/5 border border-white/10 text-slate-300">
-                {googleMapsReady ? 'Google Maps Ativo' : 'Radar Espacial Blueprint'}
+                {googleMapsReady ? 'Google Places RN' : 'Radar Blueprint'}
               </span>
             </div>
           </div>
@@ -775,7 +963,6 @@ export default function DeliveryHeatmap({
                   className="w-full h-full"
                   aria-label="Radar espacial de entregas"
                 >
-                  {/* Grid lines */}
                   {[20, 40, 60, 80].map((v) => (
                     <g key={v}>
                       <line x1={v} y1="0" x2={v} y2="100" stroke="#0c2642" strokeWidth="0.3" />
@@ -788,7 +975,13 @@ export default function DeliveryHeatmap({
 
                   {radarNodes.map((node) => {
                     const isSelected = selectedLocation?.key === node.key;
-                    const color = isSelected ? '#00D4FF' : node.isHotspot ? '#F07127' : '#0081A7';
+                    const color = isSelected
+                      ? '#00D4FF'
+                      : node.isHotspot
+                        ? '#F07127'
+                        : node.isPinLocked
+                          ? '#059669'
+                          : '#0081A7';
                     return (
                       <g
                         key={node.key}
@@ -800,7 +993,7 @@ export default function DeliveryHeatmap({
                           cy={node.y}
                           r={Math.max(node.r * 0.28, 2.2)}
                           fill={color}
-                          stroke="#ffffff"
+                          stroke={node.isPinLocked ? '#6EE7B7' : '#ffffff'}
                           strokeWidth={isSelected ? '0.6' : '0.35'}
                         />
                         <text
@@ -834,14 +1027,17 @@ export default function DeliveryHeatmap({
 
             {/* Selected Location Floating HUD */}
             {selectedLocation && (
-              <div className="absolute bottom-2.5 left-2.5 right-2.5 sm:right-auto sm:max-w-sm bg-[#031428]/95 border border-[#0081A7]/60 rounded-[4px] px-3 py-2 shadow-lg pointer-events-auto">
+              <div className="absolute bottom-2.5 left-2.5 right-2.5 sm:right-auto sm:max-w-md bg-[#031428]/95 border border-[#0081A7]/60 rounded-[4px] px-3 py-2 shadow-lg pointer-events-auto">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-[#00D4FF] truncate flex items-center gap-1">
-                      {isMapLocked && <Lock size={10} className="shrink-0" />}
+                      {selectedLocation.isPinLocked ? (
+                        <ShieldCheck size={11} className="shrink-0 text-emerald-400" />
+                      ) : isMapLocked ? (
+                        <Lock size={10} className="shrink-0" />
+                      ) : null}
                       <span>
-                        #{selectedLocation.rank} • {selectedLocation.category}
-                        {isMapLocked ? ' • Travado' : ''}
+                        #{selectedLocation.rank} • {selectedLocation.resolutionType}
                       </span>
                     </div>
                     <div className="text-xs font-bold text-white truncate" title={selectedLocation.label}>
@@ -849,12 +1045,28 @@ export default function DeliveryHeatmap({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {selectedLocation.canLockPin && (
+                      <button
+                        id="btn-lock-pin-location"
+                        type="button"
+                        onClick={() => setPinLockTargetKey(selectedLocation.key)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-[4px] text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer ${
+                          selectedLocation.isPinLocked
+                            ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white'
+                            : 'bg-[#07182c] hover:bg-emerald-600 border border-emerald-400/40 text-emerald-300 hover:text-white'
+                        }`}
+                        title="Verificar no satélite e travar a localização exata deste local"
+                      >
+                        <Lock size={10} />
+                        <span>{selectedLocation.isPinLocked ? 'Travado' : 'Travar Pin'}</span>
+                      </button>
+                    )}
                     <button
                       id="btn-inspect-selected-location"
                       type="button"
                       onClick={() => openLocationDetails(selectedLocation)}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] bg-[#0081A7] hover:bg-[#0099c4] text-white text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer"
-                      title="Abrir indicadores financeiros, tempo e lista de entregas deste local"
+                      title="Abrir indicadores financeiros, tempo e lista detalhada deste local"
                     >
                       <BarChart3 size={11} />
                       <span>Detalhes</span>
@@ -892,7 +1104,7 @@ export default function DeliveryHeatmap({
             <div className="px-3.5 py-2 bg-[#07182c]/80 border-t border-white/10 text-[11px] text-slate-300 flex items-start gap-2">
               <AlertCircle size={14} className="text-amber-400 shrink-0 mt-0.5" />
               <span>
-                <strong className="text-amber-300">{coverageStats.shortUrlDeliveries}</strong> entregas no período foram cadastradas com link curto (<code className="text-[#00D4FF]">maps.app.goo.gl</code>). Elas estão contabilizadas nos rankings e indicadores, mas exigem expansão server-side para plotagem de pino exato no mapa.
+                <strong className="text-amber-300">{coverageStats.shortUrlDeliveries}</strong> entregas no período usam link curto (<code className="text-[#00D4FF]">maps.app.goo.gl</code>). Coordenadas fora do corredor RN/CE/PB/PE são bloqueadas automaticamente, e qualquer polo pode receber <strong>Trava de Pin Exato</strong> no botão <code className="text-emerald-300">Travar Pin</code>.
               </span>
             </div>
           )}
@@ -900,32 +1112,60 @@ export default function DeliveryHeatmap({
 
         {/* Right: Top Locations List */}
         <div className="xl:col-span-5 bg-[#020D1A]/75 border border-white/10 rounded-[4px] flex flex-col min-w-0 overflow-hidden">
-          <div className="px-3.5 py-2.5 bg-[#07182c] border-b border-white/10 flex items-center justify-between gap-2">
+          <div className="px-3.5 py-2 bg-[#07182c] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-white">
-              Lugares com Mais Entregas (Clique para focar)
+              Lugares com Mais Entregas
             </span>
-            <span className="text-[11px] font-data-mono text-slate-400 tabular-nums">
-              {resolvedLocations.length} agrupamentos
-            </span>
+            <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider">
+              <button
+                type="button"
+                onClick={() => setListFilter('all')}
+                className={`px-1.5 py-0.5 rounded-[3px] cursor-pointer transition-colors ${
+                  listFilter === 'all' ? 'bg-[#0081A7] text-white' : 'bg-white/5 text-slate-400 hover:text-white'
+                }`}
+              >
+                Todos ({resolvedLocations.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setListFilter('locked')}
+                className={`px-1.5 py-0.5 rounded-[3px] cursor-pointer transition-colors ${
+                  listFilter === 'locked' ? 'bg-emerald-600 text-white' : 'bg-white/5 text-emerald-400/80 hover:text-emerald-300'
+                }`}
+              >
+                Travados ({coverageStats.lockedHubsCount})
+              </button>
+              {coverageStats.reviewHubsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setListFilter('review')}
+                  className={`px-1.5 py-0.5 rounded-[3px] cursor-pointer transition-colors ${
+                    listFilter === 'review' ? 'bg-amber-600 text-white' : 'bg-white/5 text-amber-400/90 hover:text-amber-300'
+                  }`}
+                >
+                  Revisar ({coverageStats.reviewHubsCount})
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="divide-y divide-white/5 overflow-y-auto max-h-[360px]">
-            {resolvedLocations.slice(0, maxLocationsList).map((loc) => {
+            {filteredLocationsList.slice(0, maxLocationsList).map((loc) => {
               const isSelected = selectedLocation?.key === loc.key;
               return (
                 <div
                   key={loc.key}
-                  className={`flex items-stretch justify-between gap-1.5 transition-colors ${
+                  className={`flex items-stretch justify-between gap-1 transition-colors ${
                     isSelected ? 'bg-[#0081A7]/25 border-l-2 border-l-[#00D4FF]' : 'hover:bg-white/[0.04]'
                   }`}
                 >
                   <button
                     type="button"
                     onClick={() => setSelectedLocKey(loc.key)}
-                    className="flex-1 min-w-0 text-left pl-3.5 pr-1 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer"
+                    className="flex-1 min-w-0 text-left pl-3 pr-1 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           className={`inline-flex items-center justify-center w-5 h-5 rounded-[4px] text-[10px] font-bold font-data-mono shrink-0 ${
                             loc.rank <= 3
@@ -939,13 +1179,20 @@ export default function DeliveryHeatmap({
                           {loc.label}
                         </span>
                       </div>
-                      <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400 pl-7">
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400 pl-6">
                         <span className="px-1.5 py-0.5 rounded-[4px] bg-white/5 text-slate-300">
                           {loc.category}
                         </span>
-                        <span className={loc.coords ? 'text-emerald-400' : 'text-amber-400'}>
-                          {loc.coords ? 'Plotado no mapa' : loc.resolutionType}
-                        </span>
+                        {loc.isPinLocked ? (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[4px] bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-semibold">
+                            <ShieldCheck size={9} />
+                            <span>Pin Travado</span>
+                          </span>
+                        ) : loc.needsReview ? (
+                          <span className="text-amber-400 font-semibold">{loc.resolutionType}</span>
+                        ) : (
+                          <span className="text-emerald-400">{loc.resolutionType}</span>
+                        )}
                       </div>
                     </div>
 
@@ -959,25 +1206,57 @@ export default function DeliveryHeatmap({
                     </div>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedLocKey(loc.key);
-                      openLocationDetails(loc);
-                    }}
-                    className="px-2.5 my-2 mr-2.5 rounded-[4px] bg-[#07182c] hover:bg-[#0081A7] border border-white/10 hover:border-[#00D4FF]/60 text-[10px] font-bold uppercase tracking-wider text-[#00D4FF] hover:text-white flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
-                    title={`Abrir indicadores e lista de entregas de ${loc.label}`}
-                  >
-                    <BarChart3 size={12} />
-                    <span className="hidden sm:inline">Detalhes</span>
-                  </button>
+                  <div className="flex items-center gap-1 my-2 mr-2 shrink-0">
+                    {loc.canLockPin && (
+                      <button
+                        type="button"
+                        data-testid="btn-lock-row-pin"
+                        onClick={() => {
+                          setSelectedLocKey(loc.key);
+                          setPinLockTargetKey(loc.key);
+                        }}
+                        className={`p-1.5 rounded-[4px] border transition-colors cursor-pointer ${
+                          loc.isPinLocked
+                            ? 'bg-emerald-600/25 hover:bg-emerald-600 border-emerald-400/40 text-emerald-300 hover:text-white'
+                            : loc.needsReview
+                              ? 'bg-amber-500/15 hover:bg-amber-600 border-amber-400/40 text-amber-300 hover:text-white'
+                              : 'bg-[#07182c] hover:bg-emerald-600 border-white/10 hover:border-emerald-400/60 text-slate-300 hover:text-white'
+                        }`}
+                        title={
+                          loc.isPinLocked
+                            ? `Pin travado por ${loc.lockEntry?.lockedBy || 'Gestor'} — clique para ajustar`
+                            : `Verificar no satélite e travar localização exata de ${loc.label}`
+                        }
+                        aria-label={`Travar localização de ${loc.label}`}
+                      >
+                        {loc.isPinLocked ? <Lock size={12} /> : <Crosshair size={12} />}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedLocKey(loc.key);
+                        openLocationDetails(loc);
+                      }}
+                      className="px-2 py-1.5 rounded-[4px] bg-[#07182c] hover:bg-[#0081A7] border border-white/10 hover:border-[#00D4FF]/60 text-[10px] font-bold uppercase tracking-wider text-[#00D4FF] hover:text-white flex items-center gap-1 transition-colors cursor-pointer"
+                      title={`Abrir indicadores e lista detalhada de ${loc.label}`}
+                    >
+                      <BarChart3 size={12} />
+                      <span className="hidden sm:inline">Detalhes</span>
+                    </button>
+                  </div>
                 </div>
               );
             })}
 
-            {resolvedLocations.length === 0 && (
+            {filteredLocationsList.length === 0 && (
               <div className="p-6 text-center text-xs text-slate-400">
-                Nenhum endereço registrado no período filtrado.
+                {listFilter === 'locked'
+                  ? 'Nenhum pin travado manualmente ainda. Clique no ícone de mira/cadeado para travar a localização exata de um local.'
+                  : listFilter === 'review'
+                    ? 'Todos os polos deste período já estão verificados no mapa.'
+                    : 'Nenhum endereço registrado no período filtrado.'}
               </div>
             )}
           </div>
@@ -999,7 +1278,18 @@ export default function DeliveryHeatmap({
           onClose={() => setInternalInspectedLoc(null)}
         />
       )}
+
+      {pinLockTargetLocation && (
+        <PinLockModal
+          location={pinLockTargetLocation}
+          existingLock={pinLockTargetLocation.lockEntry}
+          cloudSyncAvailable={cloudSyncAvailable}
+          lockedByName={lockedByName}
+          onSaveLock={handleSavePinLock}
+          onRemoveLock={handleRemovePinLock}
+          onClose={() => setPinLockTargetKey(null)}
+        />
+      )}
     </div>
   );
 }
-

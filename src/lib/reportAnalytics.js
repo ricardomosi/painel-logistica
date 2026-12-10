@@ -675,6 +675,8 @@ export function buildReportAnalytics({
         isEmpty: locInfo.isEmpty,
         explicitCoords: locInfo.explicitCoords,
         presetCoords: locInfo.presetCoords,
+        presetVerified: Boolean(locInfo.presetVerified),
+        hasInvalidCoords: Boolean(locInfo.hasInvalidCoords),
         geocodeQuery: locInfo.geocodeQuery,
         rawSamples: new Set(),
         byMonth: {},
@@ -683,8 +685,15 @@ export function buildReportAnalytics({
     const locObj = locationsMap.get(locInfo.key);
     accumulateEntityMetrics(locObj, entityStats, deliveryRecord);
     if (locInfo.rawAddress) locObj.rawSamples.add(locInfo.rawAddress);
-    if (!locObj.explicitCoords && locInfo.explicitCoords) locObj.explicitCoords = locInfo.explicitCoords;
-    if (!locObj.presetCoords && locInfo.presetCoords) locObj.presetCoords = locInfo.presetCoords;
+    if (locInfo.hasInvalidCoords) locObj.hasInvalidCoords = true;
+    // Never let an explicit GPS coordinate override a generic preset hub; only assign when hub has no preset or matches exact GPS
+    if (!locObj.explicitCoords && locInfo.explicitCoords && !locObj.presetCoords) {
+      locObj.explicitCoords = locInfo.explicitCoords;
+    }
+    if (!locObj.presetCoords && locInfo.presetCoords) {
+      locObj.presetCoords = locInfo.presetCoords;
+      locObj.presetVerified = Boolean(locInfo.presetVerified);
+    }
     if (!locObj.geocodeQuery && locInfo.geocodeQuery) locObj.geocodeQuery = locInfo.geocodeQuery;
 
     if (!locObj.byMonth[monthKey]) {
