@@ -1,5 +1,10 @@
 import { startOfWeek, addDays } from 'date-fns';
 
+// Company schedule cutover:
+// - Weeks starting on or after 2026-12-14 follow the new 5x2 schedule (Monday to Friday, no Saturday column).
+// - Weeks before 2026-12-14 preserve the historical 6x1 schedule (Monday to Saturday) so zero past records are lost.
+export const FIVE_BY_TWO_START_ISO = '2026-12-14';
+
 export const WEEK_COLUMN_KEYS = [
   'atualizacoes',
   'segunda',
@@ -8,6 +13,15 @@ export const WEEK_COLUMN_KEYS = [
   'quinta',
   'sexta',
   'sabado',
+];
+
+export const FIVE_BY_TWO_COLUMN_KEYS = [
+  'atualizacoes',
+  'segunda',
+  'terca',
+  'quarta',
+  'quinta',
+  'sexta',
 ];
 
 export const DAY_OFFSETS = {
@@ -48,6 +62,34 @@ export function parseBoardDate(val) {
   return isNaN(parsed.getTime()) ? null : parsed;
 }
 
+/**
+ * Returns true if the week containing `dateOrWeekStart` operates under the 5x2 (Mon–Fri) schedule.
+ */
+export function isFiveByTwoWeek(dateOrWeekStart) {
+  const parsed = parseBoardDate(dateOrWeekStart) || new Date();
+  const monday = startOfWeek(parsed, { weekStartsOn: 1 });
+  return formatIsoBoardDate(monday) >= FIVE_BY_TWO_START_ISO;
+}
+
+/**
+ * Day offset from Monday for the last working day of the week:
+ * - 4 (Friday) for 5x2 weeks (>= 2026-12-14)
+ * - 5 (Saturday) for historical 6x1 weeks (< 2026-12-14)
+ */
+export function getWorkWeekEndOffset(dateOrWeekStart) {
+  return isFiveByTwoWeek(dateOrWeekStart) ? 4 : 5;
+}
+
+export function getWorkWeekEndDate(dateOrWeekStart) {
+  const parsed = parseBoardDate(dateOrWeekStart) || new Date();
+  const monday = startOfWeek(parsed, { weekStartsOn: 1 });
+  return addDays(monday, getWorkWeekEndOffset(monday));
+}
+
+export function getWeekColumnKeysForWeek(dateOrWeekStart) {
+  return isFiveByTwoWeek(dateOrWeekStart) ? FIVE_BY_TWO_COLUMN_KEYS : WEEK_COLUMN_KEYS;
+}
+
 export function getColumnKeyFromDate(dateOrStr) {
   const d = parseBoardDate(dateOrStr);
   if (!d) return 'atualizacoes';
@@ -58,7 +100,7 @@ export function getColumnKeyFromDate(dateOrStr) {
     case 3: return 'quarta';
     case 4: return 'quinta';
     case 5: return 'sexta';
-    case 6: return 'sabado';
+    case 6: return isFiveByTwoWeek(d) ? 'atualizacoes' : 'sabado';
     default: return 'atualizacoes';
   }
 }
@@ -153,15 +195,29 @@ export function groupItemsByWeekColumns({
 
   if (!weekStart || !weekEnd) return map;
 
+  const is5x2 = isFiveByTwoWeek(weekStart);
+
+  // Use full Mon–Sun calendar span internally so weekend entries never fall into a gap between Friday and Monday
   const startActive = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate(), 0, 0, 0, 0);
-  const endActive = new Date(weekEnd.getFullYear(), weekEnd.getMonth(), weekEnd.getDate(), 23, 59, 59, 999);
+  const fullWeekEndDate = addDays(startActive, 6);
+  const endActive = new Date(
+    Math.max(
+      new Date(weekEnd.getFullYear(), weekEnd.getMonth(), weekEnd.getDate(), 23, 59, 59, 999).getTime(),
+      new Date(fullWeekEndDate.getFullYear(), fullWeekEndDate.getMonth(), fullWeekEndDate.getDate(), 23, 59, 59, 999).getTime()
+    )
+  );
 
   const curWeekStart = startOfWeek(referenceToday, { weekStartsOn: 1 });
-  const curWeekEnd = addDays(curWeekStart, 5);
+  const curWeekEnd = addDays(curWeekStart, 6);
   curWeekEnd.setHours(23, 59, 59, 999);
 
   const isViewingPastWeek = endActive.getTime() < curWeekStart.getTime();
   const isViewingFutureWeek = startActive.getTime() > curWeekEnd.getTime();
+
+  const resolveSafeColumn = (candidateCol) => {
+    if (is5x2 && candidateCol === 'sabado') return 'atualizacoes';
+    return map[candidateCol] ? candidateCol : 'atualizacoes';
+  };
 
   for (const item of Array.isArray(items) ? items : []) {
     if (!item) continue;
@@ -192,11 +248,11 @@ export function groupItemsByWeekColumns({
     if (isViewingPastWeek) {
       // Past-week inspection shows deliveries/collections that belonged specifically to that historical week
       if (!itemDate || isFromPastWeek || isFromFutureWeek) continue;
-      if (map[colVal]) {
+      if (map[colVal] && !(is5x2 && colVal === 'sabado')) {
         map[colVal].push(item);
       } else {
-        const mappedCol = getColumnKeyFromDate(itemDate);
-        map[mappedCol]?.push(item);
+        const mappedCol = resolveSafeColumn(getColumnKeyFromDate(itemDate));
+        map[mappedCol].push(item);
       }
       continue;
     }
@@ -204,7 +260,9 @@ export function groupItemsByWeekColumns({
     if (isViewingFutureWeek) {
       // Future-week planning shows only items scheduled specifically inside that future week
       if (!itemDate || isFromPastWeek || isFromFutureWeek) continue;
-      const targetCol = DAY_OFFSETS[colVal] !== undefined ? colVal : getColumnKeyFromDate(itemDate);
+      const targetCol = resolveSafeColumn(
+        DAY_OFFSETS[colVal] !== undefined ? colVal : getColumnKeyFromDate(itemDate)
+      );
       map[targetCol].push(item);
       continue;
     }
@@ -223,11 +281,7 @@ export function groupItemsByWeekColumns({
       continue;
     }
 
-    if (map[colVal]) {
-      map[colVal].push(item);
-    } else {
-      map.atualizacoes.push(item);
-    }
+    map[resolveSafeColumn(colVal)].push(item);
   }
 
   Object.keys(map).forEach((col) => {
@@ -250,4 +304,3 @@ export function groupItemsByWeekColumns({
 
   return map;
 }
-

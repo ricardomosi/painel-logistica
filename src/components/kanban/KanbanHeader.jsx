@@ -28,6 +28,7 @@ export function KanbanHeader({ weekNav }) {
     weekStart,
     formattedWeekRange,
     shortWeekRange,
+    workScaleLabel,
     isCurrentWeek,
     weekRelation,
     goToPrevWeek,
@@ -351,10 +352,15 @@ export function KanbanHeader({ weekNav }) {
                   type="button"
                   onClick={() => setCalendarOpen(true)}
                   className="text-xs font-bold px-2.5 h-7 rounded-[3px] hover:bg-white/20 flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
-                  title="Abrir calendário para escolher mês e semana"
+                  title={`Abrir calendário para escolher mês e semana (${workScaleLabel === '5x2' ? 'Escala 5x2 • Seg–Sex' : 'Escala histórica 6x1 • Seg–Sáb'})`}
                 >
                   <span className="material-symbols-outlined text-sm">calendar_month</span>
                   <span>{formattedWeekRange}</span>
+                  {workScaleLabel && (
+                    <span className="px-1 py-0.2 rounded-[2px] bg-black/20 border border-white/20 text-[9px] font-extrabold uppercase tracking-wider">
+                      {workScaleLabel}
+                    </span>
+                  )}
                   <span className="material-symbols-outlined text-xs opacity-80">arrow_drop_down</span>
                 </button>
 

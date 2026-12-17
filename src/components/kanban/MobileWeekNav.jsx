@@ -7,29 +7,35 @@ const TITULOS_MOBILE = {
   quarta: 'Quarta-feira',
   quinta: 'Quinta-feira',
   sexta: 'Sexta-feira',
-  sabado: 'Sábado'
+  sabado: 'Sábado',
 };
 
-const SHORT_DAYS = [
-  { key: 'segunda', label: 'Seg', dayOffset: 0 },
-  { key: 'terca', label: 'Ter', dayOffset: 1 },
-  { key: 'quarta', label: 'Qua', dayOffset: 2 },
-  { key: 'quinta', label: 'Qui', dayOffset: 3 },
-  { key: 'sexta', label: 'Sex', dayOffset: 4 },
-  { key: 'sabado', label: 'Sáb', dayOffset: 5 },
-];
+const SHORT_LABELS = {
+  segunda: 'Seg',
+  terca: 'Ter',
+  quarta: 'Qua',
+  quinta: 'Qui',
+  sexta: 'Sex',
+  sabado: 'Sáb',
+};
 
-export default function MobileWeekNav({ columns, activeColumnKey, onSelectColumn, itemCounts = {} }) {
+export default function MobileWeekNav({ columns = [], activeColumnKey, onSelectColumn, itemCounts = {} }) {
+  const dayColumns = columns.filter((c) => c.key !== 'atualizacoes');
+  const gridColsClass =
+    dayColumns.length <= 5
+      ? 'grid-cols-[1.15fr_repeat(5,1fr)]'
+      : 'grid-cols-[1.1fr_repeat(6,1fr)]';
+
   return (
     <>
       {/* NAVEGAÇÃO ABAS DIAS DA SEMANA (Mobile) */}
       <div id="mobile-days-nav" className="w-full pb-2 px-1 sm:px-2 z-10 lg:hidden shrink-0 transition-opacity duration-300">
-        <div className="grid grid-cols-[1.1fr_repeat(6,1fr)] gap-1 w-full font-inter pt-2">
-          
+        <div className={`grid ${gridColsClass} gap-1 w-full font-inter pt-2`}>
+
           {/* Atualizações Tab Button */}
-          <button 
+          <button
             type="button"
-            onClick={() => onSelectColumn('atualizacoes')} 
+            onClick={() => onSelectColumn('atualizacoes')}
             className={`w-full h-[52px] rounded-[4px] flex flex-col items-center justify-center relative transition-all ${
               activeColumnKey === 'atualizacoes'
                 ? 'bg-[#1E293B] text-white border border-[#334155] font-bold shadow-xs'
@@ -44,18 +50,18 @@ export default function MobileWeekNav({ columns, activeColumnKey, onSelectColumn
             )}
           </button>
 
-          {/* Days Seg to Sab */}
-          {SHORT_DAYS.map((d) => {
-            const col = columns.find(c => c.key === d.key);
-            const isTarget = activeColumnKey === d.key;
-            const count = itemCounts[d.key] || 0;
+          {/* Dynamic Active Days (Seg–Sex in 5x2, Seg–Sáb in historical 6x1 weeks) */}
+          {dayColumns.map((col) => {
+            const isTarget = activeColumnKey === col.key;
+            const count = itemCounts[col.key] || 0;
             const dayNum = col?.date ? new Date(col.date).getDate() : '--';
+            const shortLabel = SHORT_LABELS[col.key] || col.label?.slice(0, 3) || col.key;
 
             return (
-              <button 
-                key={d.key}
+              <button
+                key={col.key}
                 type="button"
-                onClick={() => onSelectColumn(d.key)} 
+                onClick={() => onSelectColumn(col.key)}
                 className={`w-full h-[52px] rounded-[4px] flex flex-col items-center justify-center relative transition-all ${
                   isTarget
                     ? 'bg-[#0081A7] text-white border border-[#006c8c] font-bold shadow-xs'
@@ -65,7 +71,7 @@ export default function MobileWeekNav({ columns, activeColumnKey, onSelectColumn
                 <span className={`text-[9px] uppercase tracking-wider font-label-caps ${
                   isTarget ? 'text-cyan-100 font-bold' : 'text-slate-600'
                 }`}>
-                  {d.label}
+                  {shortLabel}
                 </span>
 
                 <span className={`text-[15px] font-data-mono font-bold leading-tight ${

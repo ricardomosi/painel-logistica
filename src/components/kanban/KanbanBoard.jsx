@@ -25,10 +25,17 @@ export default function KanbanBoard({ weekNav, type = 'entrega' }) {
     loading 
   } = useLogistics();
 
-  const { columns, weekStart, weekEnd, weekRelation, formattedWeekRange, goToCurrentWeek } = weekNav;
+  const { columns, weekStart, weekEnd, isFiveByTwo, weekRelation, formattedWeekRange, goToCurrentWeek } = weekNav;
   const [mobileActiveColumnKey, setMobileActiveColumnKey] = useState('atualizacoes');
   const [shortMapsCache, setShortMapsCache] = useState(() => loadShortMapsCache());
   const attemptedShortUrlsRef = useRef(new Set());
+
+  // Reset mobile active column if navigating from a historical 6x1 Saturday tab to a 5x2 Mon–Fri week
+  useEffect(() => {
+    if (!columns.some((c) => c.key === mobileActiveColumnKey)) {
+      setMobileActiveColumnKey('atualizacoes');
+    }
+  }, [columns, mobileActiveColumnKey]);
 
   const isPreCutoverPastWeek = Boolean(
     weekRelation === 'past' &&
@@ -153,8 +160,8 @@ export default function KanbanBoard({ weekNav, type = 'entrega' }) {
                     : historicalError
                       ? `Falha ao carregar histórico pré-Set/26: ${historicalError}`
                       : `Arquivo histórico (${formattedWeekRange}) — exibindo ${type === 'coleta' ? 'coletas' : 'entregas'} de Mar–Set/26 em modo consulta.`
-                  : `Histórico da semana passada (${formattedWeekRange}) — exibindo ${type === 'coleta' ? 'coletas' : 'entregas'} registradas nesta semana.`
-                : `Planejamento futuro (${formattedWeekRange}) — exibindo agendamentos marcados para esta semana.`}
+                  : `Histórico da semana passada (${formattedWeekRange}${isFiveByTwo ? ' • Escala 5x2' : ' • Escala 6x1 Seg–Sáb'}) — exibindo ${type === 'coleta' ? 'coletas' : 'entregas'} registradas nesta semana.`
+                : `Planejamento futuro (${formattedWeekRange} • Escala 5x2 Seg–Sex) — exibindo agendamentos marcados para esta semana.`}
             </span>
           </div>
           <button

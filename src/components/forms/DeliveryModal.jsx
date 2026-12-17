@@ -47,6 +47,8 @@ import {
   formatIsoBoardDate,
   getColumnKeyFromDate,
   getWeekDayDateStr,
+  isFiveByTwoWeek,
+  parseBoardDate,
 } from '../../lib/kanbanWeekUtils';
 
 const VENDEDORES_OPTIONS = [
@@ -1302,7 +1304,10 @@ export default function DeliveryModal({ weekNav = null } = {}) {
                         <option value="quarta">Quarta-feira</option>
                         <option value="quinta">Quinta-feira</option>
                         <option value="sexta">Sexta-feira</option>
-                        <option value="sabado">Sábado</option>
+                        {(formData.coluna === 'sabado' ||
+                          (weekNav?.weekStart && !isFiveByTwoWeek(weekNav.weekStart))) && (
+                          <option value="sabado">Sábado (Escala anterior 6x1)</option>
+                        )}
                       </select>
                     </div>
 
@@ -1339,6 +1344,16 @@ export default function DeliveryModal({ weekNav = null } = {}) {
                           }}
                           className="w-full px-2.5 py-1.5 border border-sky-300 rounded-[4px] bg-white text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-sky-500"
                         />
+                        {(() => {
+                          const parsedSched = formData.data_agendada ? parseBoardDate(formData.data_agendada) : null;
+                          const isWeekend5x2 = parsedSched && isFiveByTwoWeek(parsedSched) && (parsedSched.getDay() === 0 || parsedSched.getDay() === 6);
+                          if (!isWeekend5x2) return null;
+                          return (
+                            <p className="text-[10px] font-semibold text-amber-700">
+                              Escala 5x2 (Seg–Sex): fim de semana fica em Atualizações.
+                            </p>
+                          );
+                        })()}
                         {formData.data_agendada && (
                           <p className="text-[10px] text-sky-800 font-medium">
                             Aparecerá automaticamente na semana de {formData.data_agendada.split('-').reverse().join('/')}.

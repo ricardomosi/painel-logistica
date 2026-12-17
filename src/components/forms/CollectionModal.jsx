@@ -14,6 +14,8 @@ import {
   formatIsoBoardDate,
   getColumnKeyFromDate,
   getWeekDayDateStr,
+  isFiveByTwoWeek,
+  parseBoardDate,
 } from '../../lib/kanbanWeekUtils';
 
 const RESPONSAVEIS_COLETA = [
@@ -587,7 +589,10 @@ export default function CollectionModal({ weekNav = null } = {}) {
                   <option value="quarta">Quarta-feira</option>
                   <option value="quinta">Quinta-feira</option>
                   <option value="sexta">Sexta-feira</option>
-                  <option value="sabado">Sábado</option>
+                  {(formData.coluna_kanban === 'sabado' ||
+                    (weekNav?.weekStart && !isFiveByTwoWeek(weekNav.weekStart))) && (
+                    <option value="sabado">Sábado (Escala anterior 6x1)</option>
+                  )}
                 </select>
               </div>
 
@@ -622,6 +627,16 @@ export default function CollectionModal({ weekNav = null } = {}) {
                     }}
                     className="w-full px-3.5 py-2 border border-emerald-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-emerald-50/40 text-xs font-semibold text-slate-800"
                   />
+                  {(() => {
+                    const parsedSched = formData.data_agendada ? parseBoardDate(formData.data_agendada) : null;
+                    const isWeekend5x2 = parsedSched && isFiveByTwoWeek(parsedSched) && (parsedSched.getDay() === 0 || parsedSched.getDay() === 6);
+                    if (!isWeekend5x2) return null;
+                    return (
+                      <p className="mt-1 text-[10px] font-semibold text-amber-700">
+                        Escala 5x2 (Seg–Sex): fim de semana fica em Atualizações.
+                      </p>
+                    );
+                  })()}
                 </div>
               )}
             </div>

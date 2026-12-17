@@ -17,6 +17,7 @@ import {
 } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { Calendar, ChevronLeft, ChevronRight, RotateCcw, X } from 'lucide-react';
+import { isFiveByTwoWeek } from '../../lib/kanbanWeekUtils';
 
 const MONTHS_PT = [
   'Janeiro',
@@ -76,12 +77,14 @@ export default function WeekCalendarModal({
         cursor = addDays(cursor, 1);
       }
       const mon = days[0];
-      const sat = days[5];
+      const is5x2 = isFiveByTwoWeek(mon);
+      const workEnd = is5x2 ? days[4] : days[5];
       weeks.push({
         weekKey: format(mon, 'yyyy-MM-dd'),
         mon,
-        sat,
-        rangeLabel: `${format(mon, 'dd/MM')} – ${format(sat, 'dd/MM')}`,
+        workEnd,
+        is5x2,
+        rangeLabel: `${format(mon, 'dd/MM')} – ${format(workEnd, 'dd/MM')} (${is5x2 ? 'Seg–Sex • 5x2' : 'Seg–Sáb • 6x1'})`,
         days,
       });
     }
@@ -232,7 +235,7 @@ export default function WeekCalendarModal({
                     {week.days.map((day, idx) => {
                       const inCurrentViewMonth = isSameMonth(day, viewMonthDate);
                       const isToday = isSameDay(day, today);
-                      const isSunday = idx === 6;
+                      const isOffDay = week.is5x2 ? idx >= 5 : idx === 6;
 
                       return (
                         <div
@@ -240,10 +243,10 @@ export default function WeekCalendarModal({
                           className={`h-8 rounded-[3px] flex flex-col items-center justify-center font-data-mono text-xs tabular-nums transition-colors ${
                             isToday
                               ? 'bg-[#F07127] text-white font-extrabold ring-1 ring-white/60'
-                              : isSelectedWeek && !isSunday
+                              : isSelectedWeek && !isOffDay
                                 ? 'text-white font-bold'
                                 : inCurrentViewMonth
-                                  ? isSunday
+                                  ? isOffDay
                                     ? 'text-slate-500'
                                     : 'text-slate-200 font-semibold'
                                   : 'text-slate-600'
@@ -258,6 +261,9 @@ export default function WeekCalendarModal({
               );
             })}
           </div>
+          <p className="pt-1 text-[10px] text-center text-slate-400">
+            Escala <strong className="text-[#00D4FF]">5x2 (Seg–Sex)</strong> a partir de 14/12/2026 • Semanas anteriores preservadas em <strong className="text-slate-300">Seg–Sáb</strong>
+          </p>
         </div>
 
         {/* Quick Preset Jumps */}

@@ -13,6 +13,10 @@ import {
   normalizeDeliveryLocation,
 } from '../src/lib/locationUtils.js';
 import {
+  FIVE_BY_TWO_START_ISO,
+  isFiveByTwoWeek,
+  getWorkWeekEndDate,
+  getWeekColumnKeysForWeek,
   parseBoardDate,
   formatIsoBoardDate,
   getColumnKeyFromDate,
@@ -255,5 +259,54 @@ test('legacyDeliveries + kanbanWeekUtils: normalizes both pre-Sept deliveries an
     referenceToday: parseBoardDate('2026-12-07'),
   });
   assert.deepEqual(augGrouped.terca.map((c) => c.id), ['legacy-col-1785930000001']);
+});
+
+test('kanbanWeekUtils: enforces 5x2 (Mon–Fri) from 2026-12-14 onward while preserving historical 6x1 (Mon–Sat) weeks', () => {
+  assert.equal(FIVE_BY_TWO_START_ISO, '2026-12-14');
+
+  // Historical week 2026-12-07..2026-12-12 stays 6x1 (Mon–Sat)
+  assert.equal(isFiveByTwoWeek('2026-12-07'), false);
+  assert.equal(isFiveByTwoWeek('2026-12-12'), false);
+  assert.equal(formatIsoBoardDate(getWorkWeekEndDate('2026-12-07')), '2026-12-12');
+  assert.equal(getWeekColumnKeysForWeek('2026-12-07').includes('sabado'), true);
+  assert.equal(getWeekColumnKeysForWeek('2026-12-07').length, 7);
+  assert.equal(getColumnKeyFromDate('2026-12-12'), 'sabado');
+
+  // New 5x2 weeks starting 2026-12-14 onward run Mon–Fri (no Saturday column)
+  assert.equal(isFiveByTwoWeek('2026-12-14'), true);
+  assert.equal(isFiveByTwoWeek('2026-12-17'), true);
+  assert.equal(isFiveByTwoWeek('2026-12-21'), true);
+  assert.equal(formatIsoBoardDate(getWorkWeekEndDate('2026-12-14')), '2026-12-18');
+  assert.equal(getWeekColumnKeysForWeek('2026-12-14').includes('sabado'), false);
+  assert.equal(getWeekColumnKeysForWeek('2026-12-14').length, 6);
+  assert.equal(getColumnKeyFromDate('2026-12-19'), 'atualizacoes');
+
+  // Historical week grouping keeps Saturday deliveries inside `sabado` column
+  const sampleItems = [
+    { id: 410, status: 'concluido', coluna: 'sabado|2026-12-12', data_registro: '2026-12-10', data_conclusao: '2026-12-12', cliente: 'POSTO MAISA' },
+    { id: 501, status: 'pendente', coluna: 'quinta|2026-12-17', data_registro: '2026-12-17', cliente: 'ENTREGA 5X2' },
+    { id: 502, status: 'pendente', coluna: 'sabado|2026-12-19', data_registro: '2026-12-17', cliente: 'REDIRECIONADA ATUALIZACOES' },
+  ];
+
+  const pastWeek6x1 = groupItemsByWeekColumns({
+    items: sampleItems,
+    type: 'entrega',
+    weekStart: parseBoardDate('2026-12-07'),
+    weekEnd: parseBoardDate('2026-12-12'),
+    referenceToday: parseBoardDate('2026-12-17'),
+  });
+  assert.deepEqual(pastWeek6x1.sabado.map((d) => d.id), [410]);
+
+  // Current 5x2 week keeps Thursday item in `quinta` and routes any `sabado` item safely to `atualizacoes` (zero lost cards)
+  const currentWeek5x2 = groupItemsByWeekColumns({
+    items: sampleItems,
+    type: 'entrega',
+    weekStart: parseBoardDate('2026-12-14'),
+    weekEnd: parseBoardDate('2026-12-18'),
+    referenceToday: parseBoardDate('2026-12-19'), // Even when viewing on Saturday of this week
+  });
+  assert.deepEqual(currentWeek5x2.quinta.map((d) => d.id), [501]);
+  assert.deepEqual(currentWeek5x2.atualizacoes.map((d) => d.id), [502]);
+  assert.deepEqual(currentWeek5x2.sabado, []);
 });
 

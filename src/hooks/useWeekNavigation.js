@@ -1,7 +1,12 @@
 import { useState, useMemo } from 'react';
 import { startOfWeek, addWeeks, subWeeks, addDays, format, isSameDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { parseBoardDate, getColumnKeyFromDate as getColFromDate } from '../lib/kanbanWeekUtils';
+import {
+  parseBoardDate,
+  getColumnKeyFromDate as getColFromDate,
+  isFiveByTwoWeek,
+  getWorkWeekEndDate,
+} from '../lib/kanbanWeekUtils';
 
 export const COLUMN_KEYS = {
   ATUALIZACOES: 'atualizacoes',
@@ -31,9 +36,12 @@ export function useWeekNavigation() {
     return startOfWeek(currentDate, { weekStartsOn: 1 });
   }, [currentDate]);
 
+  // Weeks >= 2026-12-14 operate in 5x2 (Mon–Fri); prior weeks preserve historical 6x1 (Mon–Sat)
+  const isFiveByTwo = useMemo(() => isFiveByTwoWeek(weekStart), [weekStart]);
+  const workScaleLabel = isFiveByTwo ? '5x2' : '6x1';
+
   const weekEnd = useMemo(() => {
-    // Saturday is day + 5 from Monday
-    return addDays(weekStart, 5);
+    return getWorkWeekEndDate(weekStart);
   }, [weekStart]);
 
   // Recompute real current week whenever currentDate/weekStart updates (prevents stale week across midnight)
@@ -74,7 +82,11 @@ export function useWeekNavigation() {
   // Build column metadata with concrete dates for the active week
   const columns = useMemo(() => {
     const today = new Date();
-    return COLUMNS_CONFIG.map((col) => {
+    const activeCols = isFiveByTwo
+      ? COLUMNS_CONFIG.filter((col) => col.key !== 'sabado')
+      : COLUMNS_CONFIG;
+
+    return activeCols.map((col) => {
       if (col.dayOffset === null) {
         return {
           ...col,
@@ -92,7 +104,7 @@ export function useWeekNavigation() {
         isToday: isSameDay(colDate, today),
       };
     });
-  }, [weekStart]);
+  }, [weekStart, isFiveByTwo]);
 
   const formattedWeekRange = useMemo(() => {
     const startStr = format(weekStart, "dd 'de' MMM", { locale: ptBR });
@@ -111,6 +123,8 @@ export function useWeekNavigation() {
     setCurrentDate,
     weekStart,
     weekEnd,
+    isFiveByTwo,
+    workScaleLabel,
     isCurrentWeek,
     weekRelation,
     columns,
