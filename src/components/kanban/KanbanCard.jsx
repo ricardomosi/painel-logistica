@@ -282,16 +282,18 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
                       <span className="break-words whitespace-normal leading-tight min-w-0 w-full text-slate-700 font-medium" style={{ wordBreak: 'break-word' }}>
                         {addressDisplay.text}
                       </span>
-                      <a 
-                        href={buildGoogleMapsDirectionsUrl(item.endereco, resolvedShortLinks)} 
-                        target="_blank" 
-                        rel="noreferrer"
-                        onClick={(e) => e.stopPropagation()} 
-                        className="mt-1 w-full py-1 px-2 rounded-[4px] bg-[#0081A7]/10 hover:bg-[#0081A7]/20 text-[#0081A7] border border-[#0081A7]/30 flex items-center justify-center gap-1.5 text-[10px] font-bold shadow-2xs transition-colors cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[13px]">near_me</span>
-                        <span>{addressDisplay.hasExactGps ? 'Traçar Rota GPS Exato' : 'Traçar Rota no Mapa'}</span>
-                      </a>
+                      {!isEncarregadoPatio && (
+                        <a 
+                          href={buildGoogleMapsDirectionsUrl(item.endereco, resolvedShortLinks)} 
+                          target="_blank" 
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()} 
+                          className="mt-1 w-full py-1 px-2 rounded-[4px] bg-[#0081A7]/10 hover:bg-[#0081A7]/20 text-[#0081A7] border border-[#0081A7]/30 flex items-center justify-center gap-1.5 text-[10px] font-bold shadow-2xs transition-colors cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[13px]">near_me</span>
+                          <span>{addressDisplay.hasExactGps ? 'Traçar Rota GPS Exato' : 'Traçar Rota no Mapa'}</span>
+                        </a>
+                      )}
                     </div>
                   </div>
                 )}
@@ -420,16 +422,18 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
                       <span className="break-words whitespace-normal leading-tight min-w-0 w-full text-slate-700 font-medium" style={{ wordBreak: 'break-word' }}>
                         {addressDisplay.text}
                       </span>
-                      <a 
-                        href={buildGoogleMapsDirectionsUrl(item.endereco, resolvedShortLinks)} 
-                        target="_blank" 
-                        rel="noreferrer"
-                        onClick={(e) => e.stopPropagation()} 
-                        className="mt-1 w-full py-1 px-2 rounded-[4px] bg-[#0081A7]/10 hover:bg-[#0081A7]/20 text-[#0081A7] border border-[#0081A7]/30 flex items-center justify-center gap-1.5 text-[10px] font-bold shadow-2xs transition-colors cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[13px]">near_me</span>
-                        <span>{addressDisplay.hasExactGps ? 'Traçar Rota GPS Exato' : 'Traçar Rota no Mapa'}</span>
-                      </a>
+                      {!isEncarregadoPatio && (
+                        <a 
+                          href={buildGoogleMapsDirectionsUrl(item.endereco, resolvedShortLinks)} 
+                          target="_blank" 
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()} 
+                          className="mt-1 w-full py-1 px-2 rounded-[4px] bg-[#0081A7]/10 hover:bg-[#0081A7]/20 text-[#0081A7] border border-[#0081A7]/30 flex items-center justify-center gap-1.5 text-[10px] font-bold shadow-2xs transition-colors cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[13px]">near_me</span>
+                          <span>{addressDisplay.hasExactGps ? 'Traçar Rota GPS Exato' : 'Traçar Rota no Mapa'}</span>
+                        </a>
+                      )}
                     </div>
                   </div>
                 )}

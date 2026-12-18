@@ -18,12 +18,11 @@ import {
   RefreshCw,
   ArrowRight,
   Building2,
-  ExternalLink,
   FileText,
 } from 'lucide-react';
 import { useLogistics } from '../../contexts/LogisticsContext';
 import { romaneioService } from '../../services/romaneioService';
-import { buildGoogleMapsDirectionsUrl, formatAddressForDisplay } from '../../lib/locationUtils';
+import { formatAddressForDisplay } from '../../lib/locationUtils';
 import { extractCardCreatedDisplay } from '../../lib/kanbanWeekUtils';
 
 function formatShortDateBR(iso) {
@@ -359,18 +358,6 @@ export default function PatioDeliveryModal() {
                 <p className="text-sm font-medium text-slate-800 leading-relaxed break-words">
                   {addressDisplay.text || 'Endereço não informado'}
                 </p>
-
-                {selectedDelivery.endereco && (
-                  <a
-                    href={buildGoogleMapsDirectionsUrl(selectedDelivery.endereco)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[44px] w-full px-3 rounded-[6px] bg-[#0081A7]/10 hover:bg-[#0081A7]/15 border border-[#0081A7]/30 text-[#0081A7] text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    <span>Abrir Localização no Mapa</span>
-                  </a>
-                )}
               </section>
 
               {/* Execução / Conclusão (se houver) */}
