@@ -7,7 +7,7 @@ import WeekCalendarModal from './WeekCalendarModal';
 
 export function KanbanHeader({ weekNav }) {
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const { user, profile, role, switchRole, isAdmin, isGestor, isMotorista, signOut } = useAuth();
+  const { user, profile, role, switchRole, isAdmin, isGestor, isMotorista, isEncarregadoPatio, signOut } = useAuth();
   const { soundEnabled, toggleSound } = useSound();
   const { 
     activeTab, 
@@ -40,6 +40,10 @@ export function KanbanHeader({ weekNav }) {
   const currentLogo = activeTab === 'coletas' ? LOGO_COLETAS : LOGO_ENTREGAS;
 
   const handleSwitchBoard = (type) => {
+    if (isEncarregadoPatio) {
+      setActiveTab('entregas');
+      return;
+    }
     if (type === 'dashboard' && !isAdmin && !isGestor) {
       showAlert({ title: 'Acesso Restrito', message: 'A aba de Relatórios é exclusiva para Gestores e Administradores.' });
       return;
@@ -59,12 +63,20 @@ export function KanbanHeader({ weekNav }) {
 
 
   const userDisplayName = profile?.nome || (user?.email ? user.email.split('@')[0].toUpperCase() : 'USUÁRIO');
-  const userRoleLabel = isAdmin ? 'Admin' : isGestor ? 'Gestor' : 'Motorista';
+  const userRoleLabel = isAdmin
+    ? 'Admin'
+    : isGestor
+      ? 'Gestor'
+      : isEncarregadoPatio
+        ? 'Encarregado de Pátio'
+        : 'Motorista';
   const roleBadgeClass = isAdmin 
     ? 'bg-amber-100 text-amber-900 border-amber-300' 
     : isGestor 
-    ? 'bg-blue-100 text-blue-900 border-blue-300' 
-    : 'bg-emerald-100 text-emerald-900 border-emerald-300';
+      ? 'bg-blue-100 text-blue-900 border-blue-300' 
+      : isEncarregadoPatio
+        ? 'bg-cyan-100 text-cyan-950 border-cyan-300'
+        : 'bg-emerald-100 text-emerald-900 border-emerald-300';
 
   const isLightTab = activeTab === 'entregas' || activeTab === 'coletas';
   const headerBgClass = isLightTab 
@@ -87,11 +99,18 @@ export function KanbanHeader({ weekNav }) {
             />
             <div className="flex flex-col leading-none min-w-0">
               <h1 className={`font-cunia text-sm sm:text-base font-bold tracking-tight truncate ${isLightTab ? 'text-white' : 'text-primary'}`}>
-                Gestão Logística
+                {isEncarregadoPatio ? 'Entregas • Pátio' : 'Gestão Logística'}
               </h1>
-              <span className={`text-[11px] font-medium truncate max-w-[150px] mt-0.5 ${isLightTab ? 'text-white/80' : 'text-on-surface-variant'}`}>
-                {userDisplayName}
-              </span>
+              <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                <span className={`text-[11px] font-medium truncate max-w-[140px] ${isLightTab ? 'text-white/85' : 'text-on-surface-variant'}`}>
+                  {userDisplayName}
+                </span>
+                {isEncarregadoPatio && (
+                  <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded-[2px] bg-white/20 text-white border border-white/30 shrink-0">
+                    Pátio
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -126,7 +145,7 @@ export function KanbanHeader({ weekNav }) {
             </button>
 
             {/* Add Button */}
-            {!isMotorista && activeTab !== 'dashboard' && activeTab !== 'admin' && (
+            {!isMotorista && !isEncarregadoPatio && activeTab !== 'dashboard' && activeTab !== 'admin' && (
               <button 
                 id="btn-add-mob" 
                 onClick={handleOpenNewModal} 
@@ -139,59 +158,61 @@ export function KanbanHeader({ weekNav }) {
           </div>
         </div>
 
-        {/* Tab Toggle Bar Mobile */}
-        <div className={`flex rounded-[4px] p-1 border w-full ${isLightTab ? 'bg-black/15 border-white/20' : 'bg-surface-container-lowest border-grid-line'}`}>
-          <button 
-            onClick={() => handleSwitchBoard('coletas')} 
-            id="btn-tab-coleta-mob" 
-            className={`flex-1 text-[11px] font-bold px-2 py-1.5 rounded-[3px] transition-colors relative ${
-              activeTab === 'coletas' 
-                ? (isLightTab ? 'bg-white text-[#0081A7] shadow-xs' : 'bg-[#2563EB] text-white') 
-                : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
-            }`}
-          >
-            Coletas
-          </button>
-          
-          <button 
-            onClick={() => handleSwitchBoard('entregas')} 
-            id="btn-tab-entrega-mob" 
-            className={`flex-1 text-[11px] font-bold px-2 py-1.5 rounded-[3px] transition-colors relative ${
-              activeTab === 'entregas' 
-                ? (isLightTab ? 'bg-white text-[#0081A7] shadow-xs' : 'bg-primary-container text-on-primary-container') 
-                : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
-            }`}
-          >
-            Entregas
-          </button>
-
-          {(isAdmin || isGestor) && (
+        {/* Tab Toggle Bar Mobile — hidden for Encarregado de Pátio (Entregas only, saves vertical mobile space) */}
+        {!isEncarregadoPatio && (
+          <div className={`flex rounded-[4px] p-1 border w-full ${isLightTab ? 'bg-black/15 border-white/20' : 'bg-surface-container-lowest border-grid-line'}`}>
             <button 
-              onClick={() => handleSwitchBoard('dashboard')} 
-              id="btn-tab-relatorio-mob" 
-              className={`flex-1 text-[11px] font-bold px-2 py-1.5 rounded-[3px] transition-colors ${
-                activeTab === 'dashboard' 
-                  ? 'bg-surface-container-highest text-on-surface' 
+              onClick={() => handleSwitchBoard('coletas')} 
+              id="btn-tab-coleta-mob" 
+              className={`flex-1 text-[11px] font-bold px-2 py-1.5 rounded-[3px] transition-colors relative ${
+                activeTab === 'coletas' 
+                  ? (isLightTab ? 'bg-white text-[#0081A7] shadow-xs' : 'bg-[#2563EB] text-white') 
                   : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
               }`}
             >
-              Relatórios
+              Coletas
             </button>
-          )}
-
-          {isAdmin && (
+            
             <button 
-              onClick={() => handleSwitchBoard('admin')} 
-              className={`flex-1 text-[11px] font-bold px-2 py-1.5 rounded-[3px] transition-colors ${
-                activeTab === 'admin' 
-                  ? 'bg-secondary-container text-white font-extrabold' 
+              onClick={() => handleSwitchBoard('entregas')} 
+              id="btn-tab-entrega-mob" 
+              className={`flex-1 text-[11px] font-bold px-2 py-1.5 rounded-[3px] transition-colors relative ${
+                activeTab === 'entregas' 
+                  ? (isLightTab ? 'bg-white text-[#0081A7] shadow-xs' : 'bg-primary-container text-on-primary-container') 
                   : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
               }`}
             >
-              Admin
+              Entregas
             </button>
-          )}
-        </div>
+
+            {(isAdmin || isGestor) && (
+              <button 
+                onClick={() => handleSwitchBoard('dashboard')} 
+                id="btn-tab-relatorio-mob" 
+                className={`flex-1 text-[11px] font-bold px-2 py-1.5 rounded-[3px] transition-colors ${
+                  activeTab === 'dashboard' 
+                    ? 'bg-surface-container-highest text-on-surface' 
+                    : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
+                }`}
+              >
+                Relatórios
+              </button>
+            )}
+
+            {isAdmin && (
+              <button 
+                onClick={() => handleSwitchBoard('admin')} 
+                className={`flex-1 text-[11px] font-bold px-2 py-1.5 rounded-[3px] transition-colors ${
+                  activeTab === 'admin' 
+                    ? 'bg-secondary-container text-white font-extrabold' 
+                    : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
+                }`}
+              >
+                Admin
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Mobile Week Transition Strip (Visible on Entregas & Coletas) */}
         {(activeTab === 'entregas' || activeTab === 'coletas') && (
@@ -271,17 +292,19 @@ export function KanbanHeader({ weekNav }) {
               </span>
               
               <div className={`flex rounded-[4px] p-0.5 border ${isLightTab ? 'bg-black/15 border-white/20' : 'bg-surface-container-lowest border-grid-line'}`}>
-                <button 
-                  onClick={() => handleSwitchBoard('coletas')} 
-                  id="btn-tab-coleta-desk" 
-                  className={`text-xs font-bold px-3 py-1 rounded-[3px] transition-colors ${
-                    activeTab === 'coletas' 
-                      ? (isLightTab ? 'bg-white text-[#0081A7] shadow-xs' : 'bg-[#2563EB] text-white') 
-                      : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
-                  }`}
-                >
-                  Coletas
-                </button>
+                {!isEncarregadoPatio && (
+                  <button 
+                    onClick={() => handleSwitchBoard('coletas')} 
+                    id="btn-tab-coleta-desk" 
+                    className={`text-xs font-bold px-3 py-1 rounded-[3px] transition-colors ${
+                      activeTab === 'coletas' 
+                        ? (isLightTab ? 'bg-white text-[#0081A7] shadow-xs' : 'bg-[#2563EB] text-white') 
+                        : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
+                    }`}
+                  >
+                    Coletas
+                  </button>
+                )}
                 
                 <button 
                   onClick={() => handleSwitchBoard('entregas')} 
@@ -292,7 +315,7 @@ export function KanbanHeader({ weekNav }) {
                       : (isLightTab ? 'text-white/80 hover:text-white' : 'text-on-surface-variant hover:text-on-surface')
                   }`}
                 >
-                  Entregas
+                  {isEncarregadoPatio ? 'Entregas • Carga' : 'Entregas'}
                 </button>
 
                 {(isAdmin || isGestor) && (
@@ -454,7 +477,7 @@ export function KanbanHeader({ weekNav }) {
             </button>
 
             {/* Add Action Button */}
-            {!isMotorista && activeTab !== 'dashboard' && activeTab !== 'admin' && (
+            {!isMotorista && !isEncarregadoPatio && activeTab !== 'dashboard' && activeTab !== 'admin' && (
               <button 
                 id="btn-add-desk" 
                 onClick={handleOpenNewModal} 

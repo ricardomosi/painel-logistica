@@ -89,7 +89,7 @@ export const isItemForMotorista = (item, profile) => {
 };
 
 export function LogisticsProvider({ children }) {
-  const { profile, isMotorista } = useAuth();
+  const { profile, isMotorista, isEncarregadoPatio } = useAuth();
   const { playSuccess, playAlert, playDriverAlert, playWarning, playClick } = useSound();
 
   // Data states
@@ -108,7 +108,25 @@ export function LogisticsProvider({ children }) {
 
   // UI state
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('coletas'); // 'coletas' | 'entregas' | 'dashboard' | 'admin'
+  const [activeTab, setActiveTabState] = useState('coletas'); // 'coletas' | 'entregas' | 'dashboard' | 'admin'
+
+  const setActiveTab = useCallback(
+    (nextTab) => {
+      if (isEncarregadoPatio) {
+        setActiveTabState('entregas');
+        return;
+      }
+      setActiveTabState(nextTab);
+    },
+    [isEncarregadoPatio]
+  );
+
+  // Encarregado de Pátio always stays locked to the Entregas board
+  useEffect(() => {
+    if (isEncarregadoPatio && activeTab !== 'entregas') {
+      setActiveTabState('entregas');
+    }
+  }, [isEncarregadoPatio, activeTab]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedVehicleFilter, setSelectedVehicleFilter] = useState('all');
@@ -375,7 +393,7 @@ export function LogisticsProvider({ children }) {
                   item: item,
                   isForMe: true,
                 });
-              } else if (!isMotorista) {
+              } else if (!isMotorista && !isEncarregadoPatio) {
                 if (playAlert) playAlert();
                 addToast(`📥 Nova coleta: ${item.fornecedor || ''}`);
 
@@ -389,7 +407,7 @@ export function LogisticsProvider({ children }) {
               }
             } else {
               const oldItem = prevColMap.get(item.id);
-              if (item.status === 'concluido' && oldItem?.status !== 'concluido') {
+              if (item.status === 'concluido' && oldItem?.status !== 'concluido' && !isEncarregadoPatio) {
                 if (playSuccess) playSuccess();
                 addToast(`✅ Coleta de ${item.fornecedor || ''} concluída!`, 'info');
               }
@@ -429,7 +447,7 @@ export function LogisticsProvider({ children }) {
         }, 500);
       }
     }
-  }, [isMotorista, profile, playDriverAlert, playAlert, playSuccess, addToast]);
+  }, [isMotorista, isEncarregadoPatio, profile, playDriverAlert, playAlert, playSuccess, addToast]);
 
   // Initial Full Load Data
   const loadData = useCallback(async (silent = false) => {

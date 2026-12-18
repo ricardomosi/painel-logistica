@@ -7,6 +7,7 @@ import { useWeekNavigation } from './hooks/useWeekNavigation';
 import KanbanHeader from './components/kanban/KanbanHeader';
 import KanbanBoard from './components/kanban/KanbanBoard';
 import DeliveryModal from './components/forms/DeliveryModal';
+import PatioDeliveryModal from './components/forms/PatioDeliveryModal';
 import CollectionModal from './components/forms/CollectionModal';
 import RomaneioModal from './components/romaneio/RomaneioModal';
 import LoginPage from './components/auth/LoginPage';
@@ -33,23 +34,27 @@ import { UserCheck, Truck, Layers, ShieldCheck } from 'lucide-react';
 
 export default function App() {
   const { activeTab, confirmDialog, closeConfirm, alertDialog, closeAlert } = useLogistics();
-  const { user, loading: authLoading, isAdmin, isGestor } = useAuth();
+  const { user, loading: authLoading, isAdmin, isGestor, isEncarregadoPatio } = useAuth();
   const weekNav = useWeekNavigation();
   const [adminActiveSubTab, setAdminActiveSubTab] = useState('drivers'); // 'drivers' | 'vehicles' | 'materials' | 'sellers' | 'users'
   const [tabTransitioning, setTabTransitioning] = useState(false);
   const [displayedTab, setDisplayedTab] = useState(activeTab);
 
+  const effectiveTab = isEncarregadoPatio ? 'entregas' : displayedTab;
+
   // Dynamic Theme Class attached to body
   useEffect(() => {
     document.body.classList.remove('theme-coleta', 'theme-entrega', 'theme-relatorio');
-    if (activeTab === 'coletas') {
+    if (isEncarregadoPatio) {
+      document.body.classList.add('theme-entrega');
+    } else if (activeTab === 'coletas') {
       document.body.classList.add('theme-coleta');
     } else if (activeTab === 'dashboard' || activeTab === 'admin') {
       document.body.classList.add('theme-relatorio');
     } else {
       document.body.classList.add('theme-entrega');
     }
-  }, [activeTab]);
+  }, [activeTab, isEncarregadoPatio]);
 
   // Smooth Tab Transition Effect
   useEffect(() => {
@@ -97,28 +102,28 @@ export default function App() {
         )}
 
         {/* 1. COLETAS BOARD */}
-        {displayedTab === 'coletas' && (
+        {effectiveTab === 'coletas' && !isEncarregadoPatio && (
           <div className="flex-1 flex flex-col min-h-0 h-full animate-in fade-in duration-200">
             <KanbanBoard weekNav={weekNav} type="coleta" />
           </div>
         )}
 
         {/* 2. ENTREGAS BOARD */}
-        {displayedTab === 'entregas' && (
+        {effectiveTab === 'entregas' && (
           <div className="flex-1 flex flex-col min-h-0 h-full animate-in fade-in duration-200">
             <KanbanBoard weekNav={weekNav} type="entrega" />
           </div>
         )}
 
         {/* 3. RELATÓRIOS & ANALYTICS DASHBOARD */}
-        {displayedTab === 'dashboard' && (isAdmin || isGestor) && (
+        {effectiveTab === 'dashboard' && (isAdmin || isGestor) && (
           <div className="flex-1 flex flex-col min-h-0 h-full animate-in fade-in duration-200">
             <DashboardView />
           </div>
         )}
 
         {/* 4. ADMIN MANAGEMENT PANEL */}
-        {displayedTab === 'admin' && (
+        {effectiveTab === 'admin' && (
           <ProtectedRoute allowedRoles={['admin']}>
             <div className="flex-1 overflow-y-auto max-w-7xl mx-auto w-full px-4 sm:px-6 py-6 flex flex-col gap-6 animate-in fade-in duration-200 pb-20">
               
@@ -206,9 +211,9 @@ export default function App() {
       </main>
 
       {/* Global Modals & Dialogs */}
-      <DeliveryModal weekNav={weekNav} />
-      <CollectionModal weekNav={weekNav} />
-      <RomaneioModal />
+      {isEncarregadoPatio ? <PatioDeliveryModal /> : <DeliveryModal weekNav={weekNav} />}
+      {!isEncarregadoPatio && <CollectionModal weekNav={weekNav} />}
+      {!isEncarregadoPatio && <RomaneioModal />}
 
       <ModalConfirm
         isOpen={confirmDialog.isOpen}

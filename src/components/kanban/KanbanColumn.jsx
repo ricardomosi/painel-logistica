@@ -67,13 +67,14 @@ export default function KanbanColumn({
   onDropItem,
   resolvedShortLinks = null,
 }) {
-  const { isMotorista } = useAuth();
+  const { isMotorista, isEncarregadoPatio } = useAuth();
+  const isReadOnlyBoard = isMotorista || isEncarregadoPatio;
   const [isDragOver, setIsDragOver] = useState(false);
 
   const theme = COLUMN_THEMES[column.key] || COLUMN_THEMES.atualizacoes;
 
   const handleDragOver = (e) => {
-    if (isMotorista) return;
+    if (isReadOnlyBoard) return;
     e.preventDefault();
     setIsDragOver(true);
   };
@@ -83,7 +84,7 @@ export default function KanbanColumn({
   };
 
   const handleDrop = (e) => {
-    if (isMotorista) return;
+    if (isReadOnlyBoard) return;
     e.preventDefault();
     setIsDragOver(false);
     const itemId = e.dataTransfer.getData('text/plain');

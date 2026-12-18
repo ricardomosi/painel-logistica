@@ -11,6 +11,7 @@ const KNOWN_PROFILES_FALLBACK = {
   'andre@jpatricio.com.br': { nome: 'ANDRE', role: 'gestor', motorista_id: null },
   'rodolfo@jpatricio.com.br': { nome: 'RODOLFO', role: 'gestor', motorista_id: null },
   'gestor@jpatricio.com.br': { nome: 'Gestor Operacional', role: 'gestor', motorista_id: null },
+  'patio@jpatricio.com.br': { nome: 'ENCARREGADO DE PÁTIO', role: 'encarregado_patio', motorista_id: null },
   'jefferson@jpatricio.com.br': { nome: 'Jefferson (Motorista)', role: 'motorista', placa: 'RGF9F21' },
   'jailson@jpatricio.com.br': { nome: 'Jailson (Motorista)', role: 'motorista', placa: 'GVQ9436' },
   'leandro@jpatricio.com.br': { nome: 'Leandro (Motorista)', role: 'motorista', placa: 'QGT4I78' },
@@ -249,11 +250,19 @@ export function AuthProvider({ children }) {
 
   // Switch role for quick testing while retaining login
   const switchRole = (role, motoristaId = null, driverName = null) => {
+    const defaultRoleName =
+      role === 'admin'
+        ? 'ADMINISTRADOR MASTER'
+        : role === 'gestor'
+          ? 'GESTOR OPERACIONAL'
+          : role === 'encarregado_patio'
+            ? 'ENCARREGADO DE PÁTIO'
+            : 'MOTORISTA LOG';
     const updatedProfile = {
       ...(profile || {}),
       role,
       motorista_id: motoristaId,
-      nome: driverName || (role === 'admin' ? 'ADMINISTRADOR MASTER' : role === 'gestor' ? 'GESTOR OPERACIONAL' : 'MOTORISTA LOG'),
+      nome: driverName || defaultRoleName,
     };
     setProfile(updatedProfile);
     if (user) {
@@ -265,6 +274,7 @@ export function AuthProvider({ children }) {
   const isAdmin = role === 'admin';
   const isGestor = role === 'gestor';
   const isMotorista = role === 'motorista';
+  const isEncarregadoPatio = role === 'encarregado_patio';
 
   return (
     <AuthContext.Provider
@@ -275,6 +285,7 @@ export function AuthProvider({ children }) {
         isAdmin,
         isGestor,
         isMotorista,
+        isEncarregadoPatio,
         loading,
         signIn,
         signOut,

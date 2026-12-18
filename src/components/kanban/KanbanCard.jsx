@@ -85,7 +85,8 @@ const getTipoConfig = (tipo) => {
 };
 
 export default function KanbanCard({ item, type = 'entrega', onDragStart, resolvedShortLinks = null }) {
-  const { isMotorista } = useAuth();
+  const { isMotorista, isEncarregadoPatio } = useAuth();
+  const isReadOnlyCard = isMotorista || isEncarregadoPatio;
   const { 
     setSelectedDelivery, 
     setDeliveryModalOpen, 
@@ -187,8 +188,8 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
 
   return (
     <div
-      draggable={!isMotorista && !isHistorical}
-      onDragStart={(e) => !isHistorical && onDragStart && onDragStart(e, item.id)}
+      draggable={!isReadOnlyCard && !isHistorical}
+      onDragStart={(e) => !isReadOnlyCard && !isHistorical && onDragStart && onDragStart(e, item.id)}
       onClick={handleClick}
       className={`w-full relative cursor-pointer rounded-[4px] p-2 border ${borderColor} ${baseBg} active:scale-[0.99] ${opacityClass} font-inter transition-shadow`}
     >
@@ -239,7 +240,7 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
                 </div>
                 
                 <div className="flex items-center gap-1 shrink-0">
-                  {!isMotorista && !isCompleted && !isHistorical && (
+                  {!isReadOnlyCard && !isCompleted && !isHistorical && (
                     <button
                       type="button"
                       onClick={handleToggleUrgent}
@@ -377,7 +378,7 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
                 </div>
                 
                 <div className="flex items-center gap-1 shrink-0">
-                  {!isMotorista && !isCompleted && !isHistorical && (
+                  {!isReadOnlyCard && !isCompleted && !isHistorical && (
                     <button
                       type="button"
                       onClick={handleToggleUrgent}
@@ -441,7 +442,7 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
                       {displayPlaca || 'Sem placa'}
                     </span>
                   </div>
-                  {item.frete && !isMotorista ? (
+                  {item.frete && !isReadOnlyCard ? (
                     <div className="font-bold text-[8.5px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1 py-0.2 rounded-[2px] flex items-center gap-0.5">
                       <span className="material-symbols-outlined text-[9px] shrink-0">payments</span>
                       <span>Frete: R$ {item.frete}</span>
@@ -500,7 +501,17 @@ export default function KanbanCard({ item, type = 'entrega', onDragStart, resolv
                 </div>
               )}
 
-              {item.cadastrador_entrega && (
+              {isEncarregadoPatio && (
+                <div className="mt-1.5 pt-1.5 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold text-[#0081A7]">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[14px]">inventory_2</span>
+                    <span>Toque para ver Dados e Carga</span>
+                  </span>
+                  <span className="material-symbols-outlined text-[15px]">chevron_right</span>
+                </div>
+              )}
+
+              {item.cadastrador_entrega && !isEncarregadoPatio && (
                 <div className="mt-1 pt-0.5 border-t border-slate-100 flex justify-end w-full">
                   <span className="text-[8.5px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-1 py-0.2 rounded-[2px] uppercase tracking-wide flex items-center gap-0.5">
                     <span className="material-symbols-outlined text-[9px] text-slate-400">person</span>

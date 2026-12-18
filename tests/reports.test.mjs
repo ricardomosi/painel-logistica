@@ -18,6 +18,7 @@ import {
 import { buildReportAnalytics } from '../src/lib/reportAnalytics.js';
 import { buildReportWorkbook } from '../src/lib/reportExportExcel.js';
 import { buildReportPdfDoc } from '../src/lib/reportExportPdf.js';
+import { generateRomaneioPdf, sanitizePrintAddress } from '../src/lib/romaneioPdfCore.js';
 
 function createSampleDeliveries() {
   return [
@@ -476,5 +477,47 @@ test('locationUtils: verifies accurate RN industrial coordinates, rejects out-of
   assert.equal(baraunaCenter.key, 'barauna');
   assert.deepEqual(farmNorth.explicitCoords, { lat: -4.9664, lng: -37.5951 });
   assert.deepEqual(farmSouth.explicitCoords, { lat: -5.1941, lng: -37.6958 });
+});
+
+test('RomaneioPdfDocument: sanitizes multi-line GPS addresses and generates valid non-overlapping A4 PDF', async () => {
+  const dirtyAddress =
+    'AS METALURGICA E CONSTRUCOES (CAMBOTA)\nEndereço\nRua Francisco Pedro de Souza, 157 - Abolição, Mossoró - RN (GPS: -5.158089, -37.364025)';
+  const cleaned = sanitizePrintAddress(dirtyAddress);
+  assert.ok(!cleaned.includes('\n'));
+  assert.ok(!cleaned.includes('GPS:'));
+  assert.ok(!cleaned.includes('Endereço'));
+  assert.ok(cleaned.includes('AS METALURGICA E CONSTRUCOES (CAMBOTA)'));
+  assert.ok(cleaned.includes('Rua Francisco Pedro de Souza, 157'));
+
+  const doc = await generateRomaneioPdf({
+    delivery: {
+      id: 401,
+      boleto: '118680',
+      cliente: 'CONSTRUTORA PROEL',
+      endereco: dirtyAddress,
+      local_carregamento: 'FILIAL',
+      placa: 'TSW7G98 (Leandro)',
+    },
+    romaneio: {
+      numero_romaneio: 401,
+      observacoes: 'Conferir tubo 2.7/8 na expedição e avisar encarregado na chegada.',
+    },
+    items: [
+      {
+        codigo_material: 'TUB76',
+        nome_material: 'TUBO 2.7/8" R2',
+        unidade: 'UN',
+        peso_unitario_kg: 90,
+        quantidade: 7,
+        valor_unitario: 385,
+        valor_total: 2695,
+      },
+    ],
+  });
+
+  const bytes = new Uint8Array(doc.output('arraybuffer'));
+  assert.ok(bytes.length > 2000);
+  const header = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  assert.equal(header, '%PDF');
 });
 

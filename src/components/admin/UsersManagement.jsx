@@ -182,6 +182,7 @@ export default function UsersManagement() {
             >
               <option value="admin" className="bg-surface">👑 Administrador Geral</option>
               <option value="gestor" className="bg-surface">📋 Gestor de Logística</option>
+              <option value="encarregado_patio" className="bg-surface">🏗️ Encarregado de Pátio (Entregas / Carga)</option>
               <option value="motorista" className="bg-surface">🚚 Motorista (Restrito)</option>
             </select>
           </div>
@@ -276,9 +277,17 @@ export default function UsersManagement() {
                         ? 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
                         : prof.role === 'gestor'
                         ? 'bg-primary/10 text-primary border border-primary/20'
+                        : prof.role === 'encarregado_patio'
+                        ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
                         : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                     }`}>
-                      {prof.role === 'admin' ? 'Admin' : prof.role === 'gestor' ? 'Gestor' : 'Motorista'}
+                      {prof.role === 'admin'
+                        ? 'Admin'
+                        : prof.role === 'gestor'
+                          ? 'Gestor'
+                          : prof.role === 'encarregado_patio'
+                            ? 'Encarregado de Pátio'
+                            : 'Motorista'}
                     </span>
                   </td>
                   <td className="py-2.5 px-4 text-on-surface-variant">
