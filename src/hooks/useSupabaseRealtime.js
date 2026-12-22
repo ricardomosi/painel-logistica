@@ -24,6 +24,7 @@ export const broadcastLogisticsEvent = async (event, payload) => {
 };
 
 export function useSupabaseRealtime({ 
+  enabled = true,
   onDeliveriesChange, 
   onCollectionsChange, 
   onGeneralChange,
@@ -59,6 +60,9 @@ export function useSupabaseRealtime({
   }, [onStatusChange]);
 
   useEffect(() => {
+    if (!enabled) {
+      return undefined;
+    }
     // Unified Persistent Channel (Postgres CDC + Instant Broadcast)
     // Assina apenas tabelas vivas (remove materiais de 15k+ linhas e romaneio_itens redundante)
     const unifiedChannel = supabase
@@ -172,7 +176,7 @@ export function useSupabaseRealtime({
       }
       supabase.removeChannel(unifiedChannel).catch(() => {});
     };
-  }, []);
+  }, [enabled]);
 }
 
 export default useSupabaseRealtime;

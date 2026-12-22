@@ -89,7 +89,8 @@ export const isItemForMotorista = (item, profile) => {
 };
 
 export function LogisticsProvider({ children }) {
-  const { profile, isMotorista, isEncarregadoPatio } = useAuth();
+  const { user, profile, isMotorista, isEncarregadoPatio } = useAuth();
+  const isAuthenticated = Boolean(user);
   const { playSuccess, playAlert, playDriverAlert, playWarning, playClick } = useSound();
 
   // Data states
@@ -662,20 +663,27 @@ export function LogisticsProvider({ children }) {
   }, [addToast]);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      isInitialLoadDoneRef.current = false;
+      realtimeConnectedRef.current = false;
+      setLoading(false);
+      return;
+    }
     loadData();
-  }, [loadData]);
+  }, [isAuthenticated, loadData]);
 
   // Warm legacy Mar-Sep 2026 Google Sheets archive silently once after initial render (0 Supabase egress)
   useEffect(() => {
-    if (loading || historicalLoaded) return undefined;
+    if (!isAuthenticated || loading || historicalLoaded) return undefined;
     const timer = setTimeout(() => {
       ensureHistoricalArchiveLoaded().catch(() => {});
     }, 1200);
     return () => clearTimeout(timer);
-  }, [loading, historicalLoaded, ensureHistoricalArchiveLoaded]);
+  }, [isAuthenticated, loading, historicalLoaded, ensureHistoricalArchiveLoaded]);
 
   // Visibility-aware Delta fallback sync (5 min silencioso quando visível + reconciliação ao voltar para aba)
   useEffect(() => {
+    if (!isAuthenticated) return undefined;
     const pollInterval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         performRealtimeSync({ minCooldownMs: 120000 });
@@ -699,10 +707,11 @@ export function LogisticsProvider({ children }) {
       window.removeEventListener('online', handleVisibleSync);
       document.removeEventListener('visibilitychange', handleVisibleSync);
     };
-  }, [performRealtimeSync]);
+  }, [isAuthenticated, performRealtimeSync]);
 
   // Hook for Supabase WebSocket & Instant Broadcast Channels (atualização por item — sem getAll repetitivo)
   useSupabaseRealtime({
+    enabled: isAuthenticated,
     onDeliveriesChange: handleDeliveryRealtimeEvent,
     onCollectionsChange: handleCollectionRealtimeEvent,
     onStatusChange: (status) => {
