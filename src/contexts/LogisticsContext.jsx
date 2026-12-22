@@ -153,12 +153,46 @@ export function LogisticsProvider({ children }) {
   const previousCollectionsMapRef = useRef(new Map());
   const deliveriesFingerprintRef = useRef('');
   const collectionsFingerprintRef = useRef('');
+  const lastDeliveryCursorRef = useRef(null);
+  const lastCollectionCursorRef = useRef(null);
+  const realtimeConnectedRef = useRef(false);
   const isInitialLoadDoneRef = useRef(false);
   const syncInFlightRef = useRef(null);
   const syncPendingRef = useRef(false);
   const lastSyncAtRef = useRef(0);
   const trailingSyncTimerRef = useRef(null);
   const historicalPromiseRef = useRef(null);
+
+  const extractMaxCursorIso = useCallback((rows, currentCursor) => {
+    let maxMs = currentCursor ? Date.parse(currentCursor) : 0;
+    if (!Number.isFinite(maxMs)) maxMs = 0;
+    if (Array.isArray(rows)) {
+      for (const r of rows) {
+        const t1 = r?.updated_at ? Date.parse(r.updated_at) : 0;
+        const t2 = r?.created_at ? Date.parse(r.created_at) : 0;
+        const best = Math.max(Number.isFinite(t1) ? t1 : 0, Number.isFinite(t2) ? t2 : 0);
+        if (best > maxMs) maxMs = best;
+      }
+    }
+    return maxMs > 0 ? new Date(maxMs).toISOString() : (currentCursor || new Date().toISOString());
+  }, []);
+
+  const toSafeSinceIso = useCallback((cursorIso) => {
+    if (!cursorIso) return null;
+    const ms = Date.parse(cursorIso);
+    if (!Number.isFinite(ms)) return null;
+    // Margem de 5s para evitar perda por diferença de relógio entre servidor e cliente
+    return new Date(Math.max(0, ms - 5000)).toISOString();
+  }, []);
+
+  const sortByCreatedDesc = useCallback((rows) => {
+    return [...rows].sort((a, b) => {
+      const ta = a?.created_at ? Date.parse(a.created_at) : 0;
+      const tb = b?.created_at ? Date.parse(b.created_at) : 0;
+      if (tb !== ta) return tb - ta;
+      return Number(b?.id || 0) - Number(a?.id || 0);
+    });
+  }, []);
 
   const ensureHistoricalArchiveLoaded = useCallback(async (force = false) => {
     if (!force && historicalLoaded) {
@@ -271,8 +305,172 @@ export function LogisticsProvider({ children }) {
     }
   }, []);
 
-  // Real-time Delta Synchronizer (Coalesces burst events & compares new vs old for notifications)
-  const performRealtimeSync = useCallback(async ({ minCooldownMs = 1500, force = false } = {}) => {
+  // Aplica delta cirúrgico de entregas no state (dispara alertas e só re-renderiza se algo realmente mudou)
+  const applyDeliveriesDelta = useCallback((incomingRows = [], { deletedIds = [], notify = true } = {}) => {
+    const validIncoming = Array.isArray(incomingRows) ? incomingRows.filter(Boolean) : [];
+    const validDeleted = Array.isArray(deletedIds) ? deletedIds.filter((x) => x !== undefined && x !== null) : [];
+    if (validIncoming.length === 0 && validDeleted.length === 0) return;
+
+    const prevMap = previousDeliveriesMapRef.current;
+
+    if (notify && isInitialLoadDoneRef.current) {
+      for (const item of validIncoming) {
+        if (!prevMap.has(item.id)) {
+          const isForCurrentDriver = isMotorista && isItemForMotorista(item, profile);
+
+          if (isForCurrentDriver) {
+            if (playDriverAlert) playDriverAlert();
+            addToast(`🚨 NOVA ENTREGA ATRIBUÍDA: ${item.cliente || 'Cliente'}!`, 'success', 10000);
+
+            notificationService.triggerNotification({
+              title: '🚚 Nova Entrega Atribuída a Você!',
+              body: `Destino: ${item.cliente}\nEndereço: ${item.endereco || 'A definir'}`,
+              tag: 'del-' + item.id,
+              data: item,
+            });
+
+            setPushNotification({
+              title: item.cliente || 'Nova Entrega',
+              message: item.endereco ? `Endereço: ${item.endereco}` : 'Toque para abrir a entrega.',
+              type: 'delivery',
+              item: item,
+              isForMe: true,
+            });
+          } else if (!isMotorista) {
+            if (playAlert) playAlert();
+            addToast(`📦 Nova entrega: ${item.cliente || ''}`);
+
+            setPushNotification({
+              title: `Nova entrega: ${item.cliente || 'Sem cliente'}`,
+              message: item.endereco || 'Adicionada ao painel',
+              type: 'delivery',
+              item: item,
+              isForMe: false,
+            });
+          }
+        } else {
+          const oldItem = prevMap.get(item.id);
+          if (item.status === 'concluido' && oldItem?.status !== 'concluido') {
+            if (playSuccess) playSuccess();
+            addToast(`✅ Entrega de ${item.cliente || ''} concluída!`, 'info');
+
+            if (!isMotorista) {
+              notificationService.triggerNotification({
+                title: '✅ Entrega Finalizada!',
+                body: `O motorista concluiu a entrega de ${item.cliente || ''}`,
+                tag: 'del-concl-' + item.id,
+              });
+
+              setPushNotification({
+                title: `Entrega Concluída: ${item.cliente || ''}`,
+                message: `KM Total: ${item.km_total || 0} km | ${item.como_foi_entrega || 'Concluída com sucesso'}`,
+                type: 'concluded',
+                item: item,
+                isForMe: false,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const nextMap = new Map(prevMap);
+    for (const delId of validDeleted) {
+      nextMap.delete(delId);
+      nextMap.delete(Number(delId));
+    }
+    for (const item of validIncoming) {
+      const existing = nextMap.get(item.id);
+      nextMap.set(item.id, existing ? { ...existing, ...item } : item);
+    }
+
+    const mergedRows = sortByCreatedDesc(Array.from(nextMap.values()));
+    previousDeliveriesMapRef.current = nextMap;
+    lastDeliveryCursorRef.current = extractMaxCursorIso(validIncoming, lastDeliveryCursorRef.current);
+
+    const nextDelFp = buildRowsFingerprint(mergedRows);
+    if (nextDelFp !== deliveriesFingerprintRef.current) {
+      deliveriesFingerprintRef.current = nextDelFp;
+      setDeliveries(mergedRows);
+    }
+  }, [isMotorista, profile, playDriverAlert, playAlert, playSuccess, addToast, sortByCreatedDesc, extractMaxCursorIso]);
+
+  // Aplica delta cirúrgico de coletas no state (dispara alertas e só re-renderiza se algo realmente mudou)
+  const applyCollectionsDelta = useCallback((incomingRows = [], { deletedIds = [], notify = true } = {}) => {
+    const validIncoming = Array.isArray(incomingRows) ? incomingRows.filter(Boolean) : [];
+    const validDeleted = Array.isArray(deletedIds) ? deletedIds.filter((x) => x !== undefined && x !== null) : [];
+    if (validIncoming.length === 0 && validDeleted.length === 0) return;
+
+    const prevColMap = previousCollectionsMapRef.current;
+
+    if (notify && isInitialLoadDoneRef.current) {
+      for (const item of validIncoming) {
+        if (!prevColMap.has(item.id)) {
+          const isForCurrentDriver = isMotorista && isItemForMotorista(item, profile);
+
+          if (isForCurrentDriver) {
+            if (playDriverAlert) playDriverAlert();
+            addToast(`🚨 NOVA COLETA ATRIBUÍDA: ${item.fornecedor || 'Fornecedor'}!`, 'success', 10000);
+
+            notificationService.triggerNotification({
+              title: '📦 Nova Coleta Atribuída a Você!',
+              body: `Fornecedor: ${item.fornecedor}\nEndereço: ${item.endereco || 'A definir'}`,
+              tag: 'col-' + item.id,
+              data: item,
+            });
+
+            setPushNotification({
+              title: item.fornecedor || 'Nova Coleta',
+              message: item.endereco ? `Endereço: ${item.endereco}` : 'Toque para abrir a coleta.',
+              type: 'collection',
+              item: item,
+              isForMe: true,
+            });
+          } else if (!isMotorista && !isEncarregadoPatio) {
+            if (playAlert) playAlert();
+            addToast(`📥 Nova coleta: ${item.fornecedor || ''}`);
+
+            setPushNotification({
+              title: `Nova coleta: ${item.fornecedor || ''}`,
+              message: item.endereco || 'Adicionada ao painel',
+              type: 'collection',
+              item: item,
+              isForMe: false,
+            });
+          }
+        } else {
+          const oldItem = prevColMap.get(item.id);
+          if (item.status === 'concluido' && oldItem?.status !== 'concluido' && !isEncarregadoPatio) {
+            if (playSuccess) playSuccess();
+            addToast(`✅ Coleta de ${item.fornecedor || ''} concluída!`, 'info');
+          }
+        }
+      }
+    }
+
+    const nextMap = new Map(prevColMap);
+    for (const delId of validDeleted) {
+      nextMap.delete(delId);
+      nextMap.delete(Number(delId));
+    }
+    for (const item of validIncoming) {
+      const existing = nextMap.get(item.id);
+      nextMap.set(item.id, existing ? { ...existing, ...item } : item);
+    }
+
+    const mergedRows = sortByCreatedDesc(Array.from(nextMap.values()));
+    previousCollectionsMapRef.current = nextMap;
+    lastCollectionCursorRef.current = extractMaxCursorIso(validIncoming, lastCollectionCursorRef.current);
+
+    const nextColFp = buildRowsFingerprint(mergedRows);
+    if (nextColFp !== collectionsFingerprintRef.current) {
+      collectionsFingerprintRef.current = nextColFp;
+      setCollections(mergedRows);
+    }
+  }, [isMotorista, isEncarregadoPatio, profile, playDriverAlert, playAlert, playSuccess, addToast, sortByCreatedDesc, extractMaxCursorIso]);
+
+  // Delta Synchronizer (busca APENAS registros alterados desde o último cursor — 0 piscadas e ~0 KB quando ocioso)
+  const performRealtimeSync = useCallback(async ({ minCooldownMs = 15000, force = false } = {}) => {
     if (syncInFlightRef.current) {
       syncPendingRef.current = true;
       return syncInFlightRef.current;
@@ -286,144 +484,20 @@ export function LogisticsProvider({ children }) {
     const runSync = (async () => {
       try {
         lastSyncAtRef.current = Date.now();
+        const delSince = toSafeSinceIso(lastDeliveryCursorRef.current);
+        const colSince = toSafeSinceIso(lastCollectionCursorRef.current);
+
         const [freshDeliveries, freshCollections] = await Promise.all([
-          deliveriesService.getAll().catch(() => []),
-          collectionsService.getAll().catch(() => []),
+          (delSince ? deliveriesService.getUpdatedSince(delSince) : deliveriesService.getAll()).catch(() => []),
+          (colSince ? collectionsService.getUpdatedSince(colSince) : collectionsService.getAll()).catch(() => []),
         ]);
 
-      if (Array.isArray(freshDeliveries)) {
-        if (isInitialLoadDoneRef.current) {
-          const prevMap = previousDeliveriesMapRef.current;
-
-          for (const item of freshDeliveries) {
-            if (!prevMap.has(item.id)) {
-              // Brand new delivery created!
-              const isForCurrentDriver = isMotorista && isItemForMotorista(item, profile);
-
-              if (isForCurrentDriver) {
-                if (playDriverAlert) playDriverAlert();
-                addToast(`🚨 NOVA ENTREGA ATRIBUÍDA: ${item.cliente || 'Cliente'}!`, 'success', 10000);
-
-                notificationService.triggerNotification({
-                  title: '🚚 Nova Entrega Atribuída a Você!',
-                  body: `Destino: ${item.cliente}\nEndereço: ${item.endereco || 'A definir'}`,
-                  tag: 'del-' + item.id,
-                  data: item,
-                });
-
-                setPushNotification({
-                  title: item.cliente || 'Nova Entrega',
-                  message: item.endereco ? `Endereço: ${item.endereco}` : 'Toque para abrir a entrega.',
-                  type: 'delivery',
-                  item: item,
-                  isForMe: true,
-                });
-              } else if (!isMotorista) {
-                if (playAlert) playAlert();
-                addToast(`📦 Nova entrega: ${item.cliente || ''}`);
-
-                setPushNotification({
-                  title: `Nova entrega: ${item.cliente || 'Sem cliente'}`,
-                  message: item.endereco || 'Adicionada ao painel',
-                  type: 'delivery',
-                  item: item,
-                  isForMe: false,
-                });
-              }
-            } else {
-              // Existing item check: was it concluded?
-              const oldItem = prevMap.get(item.id);
-              if (item.status === 'concluido' && oldItem?.status !== 'concluido') {
-                if (playSuccess) playSuccess();
-                addToast(`✅ Entrega de ${item.cliente || ''} concluída!`, 'info');
-
-                if (!isMotorista) {
-                  notificationService.triggerNotification({
-                    title: '✅ Entrega Finalizada!',
-                    body: `O motorista concluiu a entrega de ${item.cliente || ''}`,
-                    tag: 'del-concl-' + item.id,
-                  });
-
-                  setPushNotification({
-                    title: `Entrega Concluída: ${item.cliente || ''}`,
-                    message: `KM Total: ${item.km_total || 0} km | ${item.como_foi_entrega || 'Concluída com sucesso'}`,
-                    type: 'concluded',
-                    item: item,
-                    isForMe: false,
-                  });
-                }
-              }
-            }
-          }
+        if (Array.isArray(freshDeliveries) && freshDeliveries.length > 0) {
+          applyDeliveriesDelta(freshDeliveries, { notify: true });
         }
-
-        const newMap = new Map();
-        freshDeliveries.forEach(d => newMap.set(d.id, d));
-        previousDeliveriesMapRef.current = newMap;
-        const nextDelFp = buildRowsFingerprint(freshDeliveries);
-        if (nextDelFp !== deliveriesFingerprintRef.current) {
-          deliveriesFingerprintRef.current = nextDelFp;
-          setDeliveries(freshDeliveries);
+        if (Array.isArray(freshCollections) && freshCollections.length > 0) {
+          applyCollectionsDelta(freshCollections, { notify: true });
         }
-      }
-
-      if (Array.isArray(freshCollections)) {
-        if (isInitialLoadDoneRef.current) {
-          const prevColMap = previousCollectionsMapRef.current;
-
-          for (const item of freshCollections) {
-            if (!prevColMap.has(item.id)) {
-              const isForCurrentDriver = isMotorista && isItemForMotorista(item, profile);
-
-              if (isForCurrentDriver) {
-                if (playDriverAlert) playDriverAlert();
-                addToast(`🚨 NOVA COLETA ATRIBUÍDA: ${item.fornecedor || 'Fornecedor'}!`, 'success', 10000);
-
-                notificationService.triggerNotification({
-                  title: '📦 Nova Coleta Atribuída a Você!',
-                  body: `Fornecedor: ${item.fornecedor}\nEndereço: ${item.endereco || 'A definir'}`,
-                  tag: 'col-' + item.id,
-                  data: item,
-                });
-
-                setPushNotification({
-                  title: item.fornecedor || 'Nova Coleta',
-                  message: item.endereco ? `Endereço: ${item.endereco}` : 'Toque para abrir a coleta.',
-                  type: 'collection',
-                  item: item,
-                  isForMe: true,
-                });
-              } else if (!isMotorista && !isEncarregadoPatio) {
-                if (playAlert) playAlert();
-                addToast(`📥 Nova coleta: ${item.fornecedor || ''}`);
-
-                setPushNotification({
-                  title: `Nova coleta: ${item.fornecedor || ''}`,
-                  message: item.endereco || 'Adicionada ao painel',
-                  type: 'collection',
-                  item: item,
-                  isForMe: false,
-                });
-              }
-            } else {
-              const oldItem = prevColMap.get(item.id);
-              if (item.status === 'concluido' && oldItem?.status !== 'concluido' && !isEncarregadoPatio) {
-                if (playSuccess) playSuccess();
-                addToast(`✅ Coleta de ${item.fornecedor || ''} concluída!`, 'info');
-              }
-            }
-          }
-        }
-
-        const newColMap = new Map();
-        freshCollections.forEach(c => newColMap.set(c.id, c));
-        previousCollectionsMapRef.current = newColMap;
-        const nextColFp = buildRowsFingerprint(freshCollections);
-        if (nextColFp !== collectionsFingerprintRef.current) {
-          collectionsFingerprintRef.current = nextColFp;
-          setCollections(freshCollections);
-        }
-      }
 
         isInitialLoadDoneRef.current = true;
       } catch (err) {
@@ -444,10 +518,91 @@ export function LogisticsProvider({ children }) {
           if (typeof document === 'undefined' || document.visibilityState === 'visible') {
             performRealtimeSync({ force: true });
           }
-        }, 500);
+        }, 1500);
       }
     }
-  }, [isMotorista, isEncarregadoPatio, profile, playDriverAlert, playAlert, playSuccess, addToast]);
+  }, [toSafeSinceIso, applyDeliveriesDelta, applyCollectionsDelta]);
+
+  // Handler cirúrgico por evento Realtime/Broadcast (busca no máximo 1 registro por ID em vez de baixar tudo)
+  const handleDeliveryRealtimeEvent = useCallback(async (payload) => {
+    try {
+      const evt = String(payload?.eventType || '').toUpperCase();
+      const targetId = payload?.new?.id ?? payload?.old?.id;
+
+      if (evt === 'DELETE' || evt === 'DELETED') {
+        if (targetId !== undefined && targetId !== null) {
+          applyDeliveriesDelta([], { deletedIds: [targetId], notify: false });
+        }
+        return;
+      }
+
+      if (targetId === undefined || targetId === null) {
+        performRealtimeSync({ minCooldownMs: 3000 });
+        return;
+      }
+
+      // Evita fetch duplicado se o estado local já possui a mesma versão (ex.: própria edição ou broadcast+CDC)
+      const existing = previousDeliveriesMapRef.current.get(targetId);
+      const incomingUpd = payload?.new?.updated_at;
+      if (existing && incomingUpd && existing.updated_at === incomingUpd) {
+        return;
+      }
+
+      // Se veio por broadcast já com relações completas (motorista/veiculo), aplica imediatamente com 0 KB de REST
+      if (payload?.isBroadcast && payload?.new && ('motorista' in payload.new || 'veiculo' in payload.new)) {
+        applyDeliveriesDelta([payload.new], { notify: true });
+        return;
+      }
+
+      const freshRow = await deliveriesService.getSummaryById(targetId).catch(() => null);
+      if (freshRow) {
+        applyDeliveriesDelta([freshRow], { notify: true });
+      } else if (payload?.new) {
+        applyDeliveriesDelta([payload.new], { notify: true });
+      }
+    } catch (err) {
+      console.debug('Delivery realtime item sync notice:', err);
+    }
+  }, [applyDeliveriesDelta, performRealtimeSync]);
+
+  const handleCollectionRealtimeEvent = useCallback(async (payload) => {
+    try {
+      const evt = String(payload?.eventType || '').toUpperCase();
+      const targetId = payload?.new?.id ?? payload?.old?.id;
+
+      if (evt === 'DELETE' || evt === 'DELETED') {
+        if (targetId !== undefined && targetId !== null) {
+          applyCollectionsDelta([], { deletedIds: [targetId], notify: false });
+        }
+        return;
+      }
+
+      if (targetId === undefined || targetId === null) {
+        performRealtimeSync({ minCooldownMs: 3000 });
+        return;
+      }
+
+      const existing = previousCollectionsMapRef.current.get(targetId);
+      const incomingUpd = payload?.new?.updated_at;
+      if (existing && incomingUpd && existing.updated_at === incomingUpd) {
+        return;
+      }
+
+      if (payload?.isBroadcast && payload?.new && ('motorista' in payload.new || 'veiculo' in payload.new)) {
+        applyCollectionsDelta([payload.new], { notify: true });
+        return;
+      }
+
+      const freshRow = await collectionsService.getById(targetId).catch(() => null);
+      if (freshRow) {
+        applyCollectionsDelta([freshRow], { notify: true });
+      } else if (payload?.new) {
+        applyCollectionsDelta([payload.new], { notify: true });
+      }
+    } catch (err) {
+      console.debug('Collection realtime item sync notice:', err);
+    }
+  }, [applyCollectionsDelta, performRealtimeSync]);
 
   // Initial Full Load Data
   const loadData = useCallback(async (silent = false) => {
@@ -473,10 +628,12 @@ export function LogisticsProvider({ children }) {
       const delMap = new Map();
       dels.forEach(d => delMap.set(d.id, d));
       previousDeliveriesMapRef.current = delMap;
+      lastDeliveryCursorRef.current = extractMaxCursorIso(dels, null);
 
       const colMap = new Map();
       cols.forEach(c => colMap.set(c.id, c));
       previousCollectionsMapRef.current = colMap;
+      lastCollectionCursorRef.current = extractMaxCursorIso(cols, null);
 
       isInitialLoadDoneRef.current = true;
       lastSyncAtRef.current = Date.now();
@@ -517,17 +674,17 @@ export function LogisticsProvider({ children }) {
     return () => clearTimeout(timer);
   }, [loading, historicalLoaded, ensureHistoricalArchiveLoaded]);
 
-  // Visibility-aware fallback sync (60s only when active) + Focus/Visibility Handler
+  // Visibility-aware Delta fallback sync (5 min silencioso quando visível + reconciliação ao voltar para aba)
   useEffect(() => {
     const pollInterval = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        performRealtimeSync({ minCooldownMs: 30000 });
+        performRealtimeSync({ minCooldownMs: 120000 });
       }
-    }, 60000);
+    }, 300000);
 
     const handleVisibleSync = () => {
       if (document.visibilityState === 'visible') {
-        performRealtimeSync({ minCooldownMs: 5000 });
+        performRealtimeSync({ minCooldownMs: 20000 });
       }
     };
 
@@ -544,20 +701,32 @@ export function LogisticsProvider({ children }) {
     };
   }, [performRealtimeSync]);
 
-  // Hook for Supabase WebSocket & Instant Broadcast Channels
+  // Hook for Supabase WebSocket & Instant Broadcast Channels (atualização por item — sem getAll repetitivo)
   useSupabaseRealtime({
-    onDeliveriesChange: () => performRealtimeSync({ minCooldownMs: 800 }),
-    onCollectionsChange: () => performRealtimeSync({ minCooldownMs: 800 }),
-    onGeneralChange: async (table) => {
-      if (table === 'motoristas') {
+    onDeliveriesChange: handleDeliveryRealtimeEvent,
+    onCollectionsChange: handleCollectionRealtimeEvent,
+    onStatusChange: (status) => {
+      const wasConnected = realtimeConnectedRef.current;
+      realtimeConnectedRef.current = status === 'SUBSCRIBED';
+      if (status === 'SUBSCRIBED' && !wasConnected && isInitialLoadDoneRef.current) {
+        performRealtimeSync({ minCooldownMs: 5000 });
+      }
+    },
+    onGeneralChange: async (table, payload) => {
+      if (table === 'romaneios') {
+        const entregaId = payload?.new?.entrega_id ?? payload?.old?.entrega_id;
+        if (entregaId) {
+          const freshDelivery = await deliveriesService.getSummaryById(entregaId).catch(() => null);
+          if (freshDelivery) applyDeliveriesDelta([freshDelivery], { notify: false });
+        } else {
+          performRealtimeSync({ minCooldownMs: 5000 });
+        }
+      } else if (table === 'motoristas') {
         const d = await adminService.getDrivers().catch(() => []);
         setDrivers(d);
       } else if (table === 'veiculos') {
         const v = await adminService.getVehicles().catch(() => []);
         setVehicles(v);
-      } else if (table === 'materiais') {
-        const m = await adminService.getMaterials().catch(() => []);
-        setMaterials(m);
       } else if (table === 'vendedores') {
         const s = await adminService.getSellers().catch(() => []);
         setSellers(s);
@@ -565,7 +734,7 @@ export function LogisticsProvider({ children }) {
         const p = await adminService.getProfiles().catch(() => []);
         setProfiles(p);
       } else {
-        performRealtimeSync({ minCooldownMs: 1000 });
+        performRealtimeSync({ minCooldownMs: 5000 });
       }
     },
   });
@@ -574,7 +743,7 @@ export function LogisticsProvider({ children }) {
   const createDelivery = async (formData) => {
     try {
       const created = await deliveriesService.create(formData);
-      setDeliveries(prev => [created, ...prev]);
+      applyDeliveriesDelta([created], { notify: false });
       if (formData.endereco) saveAddressToHistory(formData.endereco);
       playAlert();
       addToast('Nova entrega registrada!');
@@ -591,13 +760,9 @@ export function LogisticsProvider({ children }) {
   const updateDelivery = async (id, updates) => {
     try {
       const updated = await deliveriesService.update(id, updates);
-      setDeliveries(prev => prev.map(d => (d.id === id ? updated : d)));
+      applyDeliveriesDelta([updated], { notify: false });
       if (updates.endereco) saveAddressToHistory(updates.endereco);
-      if (updates.status === 'concluido') {
-        playSuccess();
-      } else {
-        playSuccess();
-      }
+      playSuccess();
       addToast('Entrega atualizada com sucesso!');
       broadcastLogisticsEvent(updates.status === 'concluido' ? 'delivery_concluded' : 'delivery_updated', updated);
       return updated;
@@ -612,7 +777,7 @@ export function LogisticsProvider({ children }) {
   const deleteDelivery = async (id) => {
     try {
       await deliveriesService.delete(id);
-      setDeliveries(prev => prev.filter(d => d.id !== id));
+      applyDeliveriesDelta([], { deletedIds: [id], notify: false });
       playSuccess();
       addToast('Entrega removida.');
       broadcastLogisticsEvent('delivery_deleted', { id });
@@ -634,10 +799,11 @@ export function LogisticsProvider({ children }) {
 
     try {
       const updated = await deliveriesService.updateColumn(id, newColumn);
+      applyDeliveriesDelta([updated], { notify: false });
       broadcastLogisticsEvent('delivery_updated', updated);
     } catch (err) {
       console.error('Error moving delivery column:', err);
-      loadData();
+      loadData(true);
       addToast('Erro ao mover cartão no quadro.', 'error');
     }
   };
@@ -645,7 +811,7 @@ export function LogisticsProvider({ children }) {
   const startDeliveryAction = async (id, data) => {
     try {
       const updated = await deliveriesService.startDelivery(id, data);
-      setDeliveries(prev => prev.map(d => (d.id === id ? { ...d, ...updated } : d)));
+      applyDeliveriesDelta([updated], { notify: false });
       playSuccess();
       addToast('Entrega iniciada! Rota em andamento.');
       broadcastLogisticsEvent('delivery_updated', updated);
@@ -661,7 +827,7 @@ export function LogisticsProvider({ children }) {
   const concludeDeliveryAction = async (id, data) => {
     try {
       const updated = await deliveriesService.concludeDelivery(id, data);
-      setDeliveries(prev => prev.map(d => (d.id === id ? { ...d, ...updated } : d)));
+      applyDeliveriesDelta([updated], { notify: false });
       playSuccess();
       addToast('Entrega finalizada com sucesso!');
       broadcastLogisticsEvent('delivery_concluded', updated);
@@ -678,7 +844,7 @@ export function LogisticsProvider({ children }) {
   const createCollection = async (formData) => {
     try {
       const created = await collectionsService.create(formData);
-      setCollections(prev => [created, ...prev]);
+      applyCollectionsDelta([created], { notify: false });
       playAlert();
       addToast('Nova coleta registrada!');
       broadcastLogisticsEvent('collection_created', created);
@@ -694,7 +860,7 @@ export function LogisticsProvider({ children }) {
   const updateCollection = async (id, updates) => {
     try {
       const updated = await collectionsService.update(id, updates);
-      setCollections(prev => prev.map(c => (c.id === id ? updated : c)));
+      applyCollectionsDelta([updated], { notify: false });
       playSuccess();
       addToast('Coleta atualizada com sucesso!');
       broadcastLogisticsEvent(updates.status === 'concluido' ? 'collection_concluded' : 'collection_updated', updated);
@@ -710,7 +876,7 @@ export function LogisticsProvider({ children }) {
   const deleteCollection = async (id) => {
     try {
       await collectionsService.delete(id);
-      setCollections(prev => prev.filter(c => c.id !== id));
+      applyCollectionsDelta([], { deletedIds: [id], notify: false });
       playSuccess();
       addToast('Coleta removida.');
       broadcastLogisticsEvent('collection_deleted', { id });
@@ -732,10 +898,11 @@ export function LogisticsProvider({ children }) {
 
     try {
       const updated = await collectionsService.updateColumn(id, newColumn);
+      applyCollectionsDelta([updated], { notify: false });
       broadcastLogisticsEvent('collection_updated', updated);
     } catch (err) {
       console.error('Error moving collection column:', err);
-      loadData();
+      loadData(true);
       addToast('Erro ao mover cartão de coleta.', 'error');
     }
   };
@@ -746,6 +913,7 @@ export function LogisticsProvider({ children }) {
     setDeliveries(prev => prev.map(d => (d.id === id ? { ...d, urgente: nextVal } : d)));
     try {
       const updated = await deliveriesService.update(id, { urgente: nextVal });
+      applyDeliveriesDelta([updated], { notify: false });
       broadcastLogisticsEvent('delivery_updated', updated);
       if (nextVal) {
         if (playAlert) playAlert();
@@ -755,7 +923,7 @@ export function LogisticsProvider({ children }) {
       }
     } catch (err) {
       console.error('Error toggling delivery urgency:', err);
-      loadData();
+      loadData(true);
       addToast('Erro ao atualizar urgência da entrega.', 'error');
     }
   };
@@ -766,6 +934,7 @@ export function LogisticsProvider({ children }) {
     setCollections(prev => prev.map(c => (c.id === id ? { ...c, urgente: nextVal } : c)));
     try {
       const updated = await collectionsService.update(id, { urgente: nextVal });
+      applyCollectionsDelta([updated], { notify: false });
       broadcastLogisticsEvent('collection_updated', updated);
       if (nextVal) {
         if (playAlert) playAlert();
@@ -775,7 +944,7 @@ export function LogisticsProvider({ children }) {
       }
     } catch (err) {
       console.error('Error toggling collection urgency:', err);
-      loadData();
+      loadData(true);
       addToast('Erro ao atualizar urgência da coleta.', 'error');
     }
   };
@@ -783,7 +952,7 @@ export function LogisticsProvider({ children }) {
   const concludeCollectionAction = async (id, data) => {
     try {
       const updated = await collectionsService.update(id, data);
-      setCollections(prev => (Array.isArray(prev) ? prev : []).map(c => (c.id === id ? { ...c, ...updated } : c)));
+      applyCollectionsDelta([updated], { notify: false });
       playSuccess();
       addToast('Coleta finalizada com sucesso!');
       broadcastLogisticsEvent('collection_concluded', updated);

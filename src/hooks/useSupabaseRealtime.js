@@ -27,13 +27,15 @@ export function useSupabaseRealtime({
   onDeliveriesChange, 
   onCollectionsChange, 
   onGeneralChange,
-  onBroadcastEvent 
+  onBroadcastEvent,
+  onStatusChange,
 }) {
   // Store callbacks in refs to avoid channel teardown on parent re-renders
   const deliveriesCbRef = useRef(onDeliveriesChange);
   const collectionsCbRef = useRef(onCollectionsChange);
   const generalCbRef = useRef(onGeneralChange);
   const broadcastCbRef = useRef(onBroadcastEvent);
+  const statusCbRef = useRef(onStatusChange);
   const lastProcessedEventRef = useRef(new Map());
 
   useEffect(() => {
@@ -53,7 +55,12 @@ export function useSupabaseRealtime({
   }, [onBroadcastEvent]);
 
   useEffect(() => {
+    statusCbRef.current = onStatusChange;
+  }, [onStatusChange]);
+
+  useEffect(() => {
     // Unified Persistent Channel (Postgres CDC + Instant Broadcast)
+    // Assina apenas tabelas vivas (remove materiais de 15k+ linhas e romaneio_itens redundante)
     const unifiedChannel = supabase
       .channel('logistics-live-unified-channel')
       .on(
@@ -87,13 +94,6 @@ export function useSupabaseRealtime({
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'romaneio_itens' },
-        (payload) => {
-          if (generalCbRef.current) generalCbRef.current('romaneios', payload);
-        }
-      )
-      .on(
-        'postgres_changes',
         { event: '*', schema: 'public', table: 'motoristas' },
         (payload) => {
           if (generalCbRef.current) generalCbRef.current('motoristas', payload);
@@ -104,13 +104,6 @@ export function useSupabaseRealtime({
         { event: '*', schema: 'public', table: 'veiculos' },
         (payload) => {
           if (generalCbRef.current) generalCbRef.current('veiculos', payload);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'materiais' },
-        (payload) => {
-          if (generalCbRef.current) generalCbRef.current('materiais', payload);
         }
       )
       .on(
@@ -134,11 +127,17 @@ export function useSupabaseRealtime({
           if (payload?.payload) {
             const { event, data } = payload.payload;
             
-            // Deduplication (ignore duplicate messages in 400ms)
-            const eventKey = `${event}-${data?.id || ''}`;
+            // Deduplication (ignore duplicate messages in 1200ms)
+            const eventKey = `${event}-${data?.id || ''}-${data?.updated_at || ''}`;
             const lastTime = lastProcessedEventRef.current.get(eventKey) || 0;
-            if (Date.now() - lastTime < 400) return;
+            if (Date.now() - lastTime < 1200) return;
             lastProcessedEventRef.current.set(eventKey, Date.now());
+            if (lastProcessedEventRef.current.size > 100) {
+              const cutoff = Date.now() - 5000;
+              for (const [k, ts] of lastProcessedEventRef.current.entries()) {
+                if (ts < cutoff) lastProcessedEventRef.current.delete(k);
+              }
+            }
 
             if (broadcastCbRef.current) broadcastCbRef.current(event, data);
             
@@ -146,12 +145,14 @@ export function useSupabaseRealtime({
               deliveriesCbRef.current({ 
                 eventType: event.replace('delivery_', '').toUpperCase(), 
                 new: data, 
+                old: event === 'delivery_deleted' ? data : undefined,
                 isBroadcast: true 
               });
             } else if (event.startsWith('collection_') && collectionsCbRef.current) {
               collectionsCbRef.current({ 
                 eventType: event.replace('collection_', '').toUpperCase(), 
                 new: data, 
+                old: event === 'collection_deleted' ? data : undefined,
                 isBroadcast: true 
               });
             }
@@ -162,13 +163,14 @@ export function useSupabaseRealtime({
     activeRealtimeChannel = unifiedChannel;
 
     unifiedChannel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        // Connected successfully
-      }
+      if (statusCbRef.current) statusCbRef.current(status);
     });
 
     return () => {
-      // Don't kill active channel on fast re-renders
+      if (activeRealtimeChannel === unifiedChannel) {
+        activeRealtimeChannel = null;
+      }
+      supabase.removeChannel(unifiedChannel).catch(() => {});
     };
   }, []);
 }

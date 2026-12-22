@@ -98,6 +98,40 @@ export const deliveriesService = {
     return allRows;
   },
 
+  async getSummaryById(id) {
+    const { data, error } = await supabase
+      .from('entregas')
+      .select(`
+        *,
+        motorista:motorista_id(id, nome, telefone, cnh),
+        veiculo:veiculo_id(id, placa, modelo),
+        romaneio:romaneios(id, numero_romaneio, peso_total_kg, valor_total, observacoes)
+      `)
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error) throw error;
+    return data || null;
+  },
+
+  async getUpdatedSince(sinceIso) {
+    if (!sinceIso) return this.getAll();
+    const { data, error } = await supabase
+      .from('entregas')
+      .select(`
+        *,
+        motorista:motorista_id(id, nome, telefone, cnh),
+        veiculo:veiculo_id(id, placa, modelo),
+        romaneio:romaneios(id, numero_romaneio, peso_total_kg, valor_total, observacoes)
+      `)
+      .or(`updated_at.gt.${sinceIso},created_at.gt.${sinceIso}`)
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (error) throw error;
+    return data || [];
+  },
+
   async getById(id) {
     const { data, error } = await supabase
       .from('entregas')

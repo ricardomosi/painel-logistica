@@ -100,13 +100,15 @@ export const romaneioService = {
       if (itemsError) throw itemsError;
     }
 
-    // 4. Update delivery's valor_entrega if applicable
+    // 4. Update delivery's valor_entrega & updated_at so Delta Sync picks up romaneio changes
+    const deliveryPatch = { updated_at: new Date().toISOString() };
     if (valor_total > 0) {
-      await supabase
-        .from('entregas')
-        .update({ valor_entrega: valor_total })
-        .eq('id', deliveryId);
+      deliveryPatch.valor_entrega = valor_total;
     }
+    await supabase
+      .from('entregas')
+      .update(deliveryPatch)
+      .eq('id', deliveryId);
 
     return await this.getByDeliveryId(deliveryId);
   },

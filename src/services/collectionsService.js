@@ -58,6 +58,23 @@ export const collectionsService = {
     return data || [];
   },
 
+  async getUpdatedSince(sinceIso) {
+    if (!sinceIso) return this.getAll();
+    const { data, error } = await supabase
+      .from('coletas')
+      .select(`
+        *,
+        motorista:motorista_id(id, nome, telefone, cnh),
+        veiculo:veiculo_id(id, placa, modelo)
+      `)
+      .or(`updated_at.gt.${sinceIso},created_at.gt.${sinceIso}`)
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (error) throw error;
+    return data || [];
+  },
+
   async getById(id) {
     const { data, error } = await supabase
       .from('coletas')
@@ -67,10 +84,10 @@ export const collectionsService = {
         veiculo:veiculo_id(id, placa, modelo)
       `)
       .eq('id', id)
-      .single();
+      .maybeSingle();
 
     if (error) throw error;
-    return data;
+    return data || null;
   },
 
   async create(collectionData) {
